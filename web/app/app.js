@@ -710,7 +710,7 @@ async function viewCreate(root) {
     const cost = Number(S.info.launch_fee ?? 0), have = Number(S.me?.sats ?? 0);
     if (cost > have) throw new Error('Launching costs about ' + nf.format(cost) + ' sats, the network cost of the coin\'s token. Deposit some BTC first.');
     if (cost + fb > have) throw new Error('Launch cost plus first buy is more than your balance');
-    for (const [v, k] of [[web.value, 'Website'], [x.value, 'X'], [tg.value, 'Telegram']]) if (v && !v.startsWith('https://')) throw new Error(k + ' link must start with https://');
+    for (const [v, k] of [[web.value.trim(), 'Website'], [x.value.trim(), 'X'], [tg.value.trim(), 'Telegram']]) if (v && !v.startsWith('https://')) throw new Error(k + ' link must start with https://');
     if (waitingLaunch()) throw new Error('One launch at a time: your other coin is still waiting for its confirmation.');
     status.textContent = 'Issuing ' + t + ' as an RGB asset and sending the whole supply to your deposit address...';
     try {
@@ -725,6 +725,7 @@ async function viewCreate(root) {
       S.me.launch = r.launch;
     } catch (e) { status.textContent = ''; throw e; }
     S.launch.note = S.launch.error = '';
+    await loadMe().catch(() => {});   // the launch cost has left the balance
     await route();
     launchStep();
   })}, 'Launch coin');

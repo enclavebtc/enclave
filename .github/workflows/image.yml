@@ -36,7 +36,7 @@ jobs:
           IMG=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/enclave-tdx:${{ inputs.network }}-r${{ inputs.release }}
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker tag enclave-tdx:${{ inputs.network }}-r${{ inputs.release }} "$IMG"
-          docker push "$IMG"
+          for i in 1 2 3 4; do docker push "$IMG" && break; [ $i = 4 ] && exit 1; sleep 15; done
           D=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMG")
           echo "image: $D" | tee -a "$GITHUB_STEP_SUMMARY"
           sha256sum data/phala/*.image.tar | tee -a "$GITHUB_STEP_SUMMARY"
