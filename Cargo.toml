@@ -1,0 +1,39 @@
+[package]
+name = "enclave-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rgb-lib = { version = "=0.3.0-beta.7", default-features = false, features = ["electrum", "esplora"] }
+base64 = "=0.22.1"
+serde_json = "1"
+anyhow = "1"
+chacha20poly1305 = "0.10"
+ciborium = "0.2"
+p384 = { version = "0.13", features = ["ecdsa"] }
+x509-cert = "0.2"
+# KMS from inside the enclave: TLS terminates here, RSA recipient key, SigV4 (all already in the tree via rgb-lib)
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+aws-lc-rs = "1.20"
+# Intel TDX (Phala Cloud / dstack): quote verification through Intel's root, and fetching Intel's
+# TCB data (async client, run on a one-off runtime). sha2 and tokio are already in the tree.
+dcap-qvl = { version = "=0.7.1", default-features = false, features = ["std", "ring", "default-x509", "report"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aws-nitro-enclaves-nsm-api = "0.5"
+serde_bytes = "0.11"
+vsock = "0.5"
+libc = "0.2"
+
+[lib]
+path = "src/lib.rs"
+
+# a panic must stop the enclave (it restarts from its last snapshot), never leave it half-changed
+[profile.release]
+panic = "abort"
+
+[patch.crates-io]
+# RGB 0.11.1 with one addition: paying blinded-UTXO invoices from color_psbt (see vendor/rgb-lib/src/wallet/rust_only.rs, "[Enclave patch]")
+rgb-lib = { path = "vendor/rgb-lib" }

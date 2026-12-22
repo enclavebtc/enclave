@@ -1,0 +1,9 @@
+/target/
+/data/
+/timelock/out/
+/timelock/cache/
+phala/docker-compose.yml
+*.key
+*.pass
+*.pem
+*.env

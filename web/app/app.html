@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Enclave</title>
+<link rel="icon" href="/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400&family=IBM+Plex+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="strip top">
+  <a class="brand" href="https://enclavebtc.fun" title="Enclave home"><img src="/logo.png" alt="">Enclave</a>
+  <nav class="nav">
+    <i class="slab"></i>
+    <a href="https://enclavebtc.fun">Home</a>
+    <a href="#/" data-nav="coins">Coins</a>
+    <a href="#/create" data-nav="create">Create</a>
+    <a href="#/wallet" data-nav="wallet">Wallet</a>
+    <a href="#/wallet" data-nav="u" id="navme" hidden>Profile</a>
+    <a href="#/reserves" data-nav="reserves">Reserves</a>
+  </nav>
+  <div class="me"><button class="acct login" id="login" hidden>Sign in with UniSat</button><a class="acct" id="acct" href="#/wallet" hidden></a></div>
+</header>
+<div class="tape mono" id="tape"></div>
+<main id="view"></main>
+<footer class="strip foot">
+  <span id="books">Books checked inside the enclave after every command.</span>
+  <span id="chain"></span>
+</footer>
+<div class="toast mono" id="toast"></div>
+<script src="/vendor/lightweight-charts.standalone.production.js"></script>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

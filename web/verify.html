@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Check the pool yourself</title>
+<!--
+  Verification page for the pool enclave. Everything is checked here, in the browser:
+  for Intel TDX (Phala Cloud) the quote, Intel's certificate chain up to the pinned root, the
+  revocation lists, the TCB status, the RTMR3 event log, the compose hash and app id; for AWS Nitro
+  the signature, the chain up to the pinned AWS root and the PCRs; for both the nonce and the pool
+  address derived from the attested key. The server only relays the document.
+  This file is public in the repo: save it and open it locally if you do not trust whoever serves it.
+-->
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --ink: #1b1b1a; --mute: #6b6b66; --line: #e4e3de;
+    --ok: #17703a; --ok-bg: #e7f4ec; --bad: #b42318; --bad-bg: #fdecea; --wait: #8a6a00; --wait-bg: #fff6db;
+    --accent: #1b1b1a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --card: #1d1d1b; --ink: #ecebe6; --mute: #9b9a93; --line: #2f2e2b;
+      --ok: #5cc98a; --ok-bg: #16281d; --bad: #f2867c; --bad-bg: #2e1715; --wait: #e5c25a; --wait-bg: #2b2412;
+      --accent: #ecebe6;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px; letter-spacing: -0.01em; }
+  h2 { font-size: 15px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--mute); font-weight: 600; }
+  p { margin: 0 0 12px; }
+  .lead { color: var(--mute); font-size: 16px; margin-bottom: 28px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  .mono, code, input.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
+  .hash { word-break: break-all; }
+  label { display: block; font-size: 13px; color: var(--mute); margin: 10px 0 4px; }
+  input[type=text], select { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
+  button { font: inherit; font-weight: 600; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--accent); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--bg); }
+  button.secondary { background: transparent; color: var(--ink); border-color: var(--line); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  details summary { cursor: pointer; color: var(--mute); font-size: 14px; }
+  #verdict { display: none; border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; font-weight: 600; font-size: 17px; }
+  #verdict.ok { display: block; background: var(--ok-bg); color: var(--ok); }
+  #verdict.bad { display: block; background: var(--bad-bg); color: var(--bad); }
+  #verdict.wait { display: block; background: var(--wait-bg); color: var(--wait); }
+  #verdict small { display: block; font-weight: 400; font-size: 14px; margin-top: 4px; color: var(--ink); }
+  ol.checks { list-style: none; padding: 0; margin: 0; }
+  ol.checks li { display: grid; grid-template-columns: 74px 1fr; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  ol.checks li:first-child { border-top: 0; }
+  .tag { font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-align: center; border-radius: 6px; padding: 3px 0; height: fit-content; }
+  .tag.ok { background: var(--ok-bg); color: var(--ok); }
+  .tag.bad { background: var(--bad-bg); color: var(--bad); }
+  .tag.info { background: var(--wait-bg); color: var(--wait); }
+  .what { font-weight: 600; }
+  .why { color: var(--mute); font-size: 13.5px; margin-top: 2px; }
+  .detail { margin-top: 4px; white-space: pre-wrap; }
+  .addr { font-size: 15px; font-weight: 600; }
+  footer { color: var(--mute); font-size: 13px; margin-top: 28px; }
+  footer p { margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Check the pool yourself</h1>
+  <p class="lead">This page proves that the pool key exists only inside an enclave that runs our published code, and that this code cannot withdraw the liquidity. Every check runs in your browser. Our server only relays the document and cannot forge it.</p>
+
+  <div class="card">
+    <h2>1. Ask for a fresh proof</h2>
+    <p>Your browser makes a random number (a nonce). The enclave has to put that number inside the document the hardware signs, so an old document or a recording does not pass.</p>
+    <div class="row">
+      <button class="primary" id="live">Ask the enclave for proof</button>
+      <span class="mono" id="nonceShow"></span>
+    </div>
+    <details style="margin-top:14px">
+      <summary>Or check an attestation file you saved</summary>
+      <label for="file">Attestation file (.json)</label>
+      <input type="file" id="file" accept=".json,application/json">
+      <label for="fileNonce">The nonce you used when you asked for that file (may be empty)</label>
+      <input type="text" id="fileNonce" class="mono" placeholder="example: 168a288cf347b4dadff497056b3fbe29">
+      <div class="row" style="margin-top:10px"><button class="secondary" id="checkFile">Check the file</button></div>
+    </details>
+  </div>
+
+  <div id="verdict"></div>
+
+  <div class="card" id="resultCard" style="display:none">
+    <h2>Result</h2>
+    <ol class="checks" id="checks"></ol>
+  </div>
+
+  <div class="card">
+    <h2>2. The code that should be running</h2>
+    <p>These are the published fingerprints of the enclave. The document is compared with them. A field left empty is shown but not compared, and the result says so.</p>
+    <label for="composeHash">Compose hash (sha256 of the app's compose file, which pins our container image by its digest)</label>
+    <input type="text" id="composeHash" class="mono">
+    <label for="appId">App id (the app this enclave belongs to at the key service)</label>
+    <input type="text" id="appId" class="mono">
+    <label for="kmsId">Key service id (the KMS that gives this app its sealing key)</label>
+    <input type="text" id="kmsId" class="mono">
+    <details style="margin-top:14px">
+      <summary>Operating system image (firmware, kernel, initrd)</summary>
+      <label for="mrtd">MRTD</label>
+      <input type="text" id="mrtd" class="mono">
+      <label for="rtmr0">RTMR0</label>
+      <input type="text" id="rtmr0" class="mono">
+      <label for="rtmr1">RTMR1</label>
+      <input type="text" id="rtmr1" class="mono">
+      <label for="rtmr2">RTMR2</label>
+      <input type="text" id="rtmr2" class="mono">
+    </details>
+    <details style="margin-top:14px">
+      <summary>Values for an AWS Nitro enclave</summary>
+      <label for="pcr0">PCR0 (the whole enclave image)</label>
+      <input type="text" id="pcr0" class="mono">
+      <label for="pcr1">PCR1 (kernel and boot, from AWS)</label>
+      <input type="text" id="pcr1" class="mono">
+      <label for="pcr2">PCR2 (the pool application)</label>
+      <input type="text" id="pcr2" class="mono">
+    </details>
+    <details style="margin-top:14px">
+      <summary>Other settings</summary>
+      <label for="gateway">Pool server address</label>
+      <input type="text" id="gateway" class="mono">
+      <label for="network">Bitcoin network</label>
+      <select id="network"><option value="mainnet">mainnet</option><option value="signet">signet</option><option value="testnet">testnet</option><option value="regtest">regtest</option></select>
+      <label>Pinned Intel SGX root (sha256 of the DER certificate, from Intel)</label>
+      <div class="mono hash" id="intelPin"></div>
+      <label>Pinned AWS Nitro root (sha256 of the DER certificate, from AWS)</label>
+      <div class="mono hash" id="rootPin"></div>
+    </details>
+  </div>
+
+  <footer>
+    <p><b>What this page proves:</b> the document is signed by real enclave hardware (Intel TDX, or AWS Nitro), debug mode is off, the code that runs has the fingerprints above, and the pool key was made inside that enclave. That code has no command to withdraw the pool or to export its key.</p>
+    <p><b>What you still have to trust:</b> the processor maker (Intel) and its root key, and the key service. On Phala Cloud the key service hands the sealing key only to code our app contract on Ethereum allows, and new code waits there behind a public delay: that protects you from us. It does not protect you from the key service's own owner. Phala's KMS contract on Ethereum (<span class="mono">0xd343a3f5593b93D8056aB5D60c433622d7D65a80</span>) is owned by a 2 of 3 multisig without a delay, which can allow another operating system image (one with a root login) or change the key service at once. Every such change is public on Ethereum; check that its list of allowed images holds no <span class="mono">dstack-dev</span> image.</p>
+    <p>Compare the fingerprints above with the ones in our public repository, not only with the ones this page came with.</p>
+    <p>RGB token balances do not show on a block explorer, because RGB keeps its data off chain. What shows is the sats at the pool address.</p>
+    <p>This file is public. Save it and open it from your own disk if you do not trust whoever serves it.</p>
+  </footer>
+</main>
+
+<script>
+"use strict";
+// ---- published values (also in the repo README). An empty one is shown but not compared. ----
+const CONFIG = {
+  network: "mainnet",
+  gateway: "",   // empty: the server this page came from
+  // Intel TDX (Phala Cloud)
+  composeHash: "", appId: "", kmsId: "",
+  mrtd: "", rtmr0: "", rtmr1: "", rtmr2: "",
+  // Intel SGX Root CA, sha256 of its DER encoding
+  intelRootSha256: "44a0196b2b99f889b8e149e95b807a350e7424964399e885a7cbb8ccfab674d3",
+  // AWS Nitro
+  pcr0: "", pcr1: "", pcr2: "",
+  // AWS Nitro Enclaves Root G1, sha256 of its DER encoding
+  rootSha256: "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b",
+  maxAgeSec: 300,
+};
+
+// ---------------- bytes ----------------
+const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+const unhex = (s) => {
+  if (s.length % 2 || /[^0-9a-f]/i.test(s)) throw new Error("not hex");
+  return Uint8Array.from(s.match(/../g) || [], (h) => parseInt(h, 16));
+};
+const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const concat = (...xs) => { const o = new Uint8Array(xs.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of xs) { o.set(x, i); i += x.length; } return o; };
+const sha = async (alg, b) => new Uint8Array(await crypto.subtle.digest(alg, b));
+
+// ---------------- CBOR (decode, plus the tiny encoder Sig_structure needs) ----------------
+function cborDecode(buf) {
+  let p = 0;
+  const arg = (ai) => {
+    if (ai < 24) return ai;
+    if (ai === 24) return buf[p++];
+    if (ai === 25) { const v = (buf[p] << 8) | buf[p + 1]; p += 2; return v; }
+    if (ai === 26) { const v = ((buf[p] << 24) >>> 0) + (buf[p + 1] << 16) + (buf[p + 2] << 8) + buf[p + 3]; p += 4; return v; }
+    if (ai === 27) { let v = 0; for (let i = 0; i < 8; i++) v = v * 256 + buf[p + i]; p += 8; return v; }
+    if (ai === 31) return -1;
+    throw new Error("CBOR rusak");
+  };
+  const item = () => {
+    const ib = buf[p++], mt = ib >> 5, ai = ib & 31;
+    if (mt === 7) {
+      if (ai === 20) return false; if (ai === 21) return true; if (ai === 22 || ai === 23) return null;
+      throw new Error("CBOR: nilai tak dikenal");
+    }
+    const n = arg(ai);
+    switch (mt) {
+      case 0: return n;
+      case 1: return -1 - n;
+      case 2: case 3: {
+        let out;
+        if (n === -1) { const parts = []; while (buf[p] !== 0xff) parts.push(item()); p++; out = mt === 2 ? concat(...parts) : parts.join(""); }
+        else { const b = buf.slice(p, p + n); p += n; out = mt === 2 ? b : new TextDecoder().decode(b); }
+        return out;
+      }
+      case 4: { const a = []; if (n === -1) { while (buf[p] !== 0xff) a.push(item()); p++; } else for (let i = 0; i < n; i++) a.push(item()); return a; }
+      case 5: { const m = new Map(); const kv = () => { const k = item(); m.set(k, item()); }; if (n === -1) { while (buf[p] !== 0xff) kv(); p++; } else for (let i = 0; i < n; i++) kv(); return m; }
+      case 6: return { tag: n, value: item() };
+    }
+  };
+  return item();
+}
+function cborHead(mt, n) {
+  if (n < 24) return Uint8Array.of((mt << 5) | n);
+  if (n < 256) return Uint8Array.of((mt << 5) | 24, n);
+  if (n < 65536) return Uint8Array.of((mt << 5) | 25, n >> 8, n & 255);
+  return Uint8Array.of((mt << 5) | 26, n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255);
+}
+const cborBytes = (b) => concat(cborHead(2, b.length), b);
+const cborText = (s) => { const b = new TextEncoder().encode(s); return concat(cborHead(3, b.length), b); };
+
+// ---------------- DER / X.509 ----------------
+function derAt(b, off) {
+  const tag = b[off]; let len = b[off + 1], hl = 2;
+  if (len & 0x80) { const k = len & 0x7f; len = 0; for (let i = 0; i < k; i++) len = len * 256 + b[off + 2 + i]; hl = 2 + k; }
+  return { tag, start: off, body: off + hl, end: off + hl + len };
+}
+function derKids(b, node) { const out = []; let o = node.body; while (o < node.end) { const k = derAt(b, o); out.push(k); o = k.end; } return out; }
+const raw = (b, n) => b.slice(n.start, n.end);
+const body = (b, n) => b.slice(n.body, n.end);
+const OID_ECDSA_SHA384 = "2a8648ce3d040303";
+const OID_BASIC_CONSTRAINTS = "551d13";
+
+function parseTime(b, n) {
+  const s = new TextDecoder().decode(body(b, n));
+  const full = n.tag === 0x17 ? (Number(s.slice(0, 2)) >= 50 ? "19" : "20") + s : s;
+  return Date.UTC(+full.slice(0, 4), +full.slice(4, 6) - 1, +full.slice(6, 8), +full.slice(8, 10), +full.slice(10, 12), +full.slice(12, 14));
+}
+// serial numbers compare without their leading zero bytes
+const serialOf = (b) => hex(b).replace(/^(00)+(?=..)/, "");
+function parseCert(der) {
+  const top = derAt(der, 0);
+  const [tbs, alg, sig] = derKids(der, top);
+  let k = derKids(der, tbs);
+  if (k[0].tag === 0xa0) k = k.slice(1);
+  const [serial, , issuer, validity, subject, spki, ...rest] = k;
+  const [nb, na] = derKids(der, validity);
+  let isCA = false;
+  const exts = new Map();
+  const ext = rest.find((x) => x.tag === 0xa3);
+  if (ext) {
+    for (const e of derKids(der, derKids(der, ext)[0])) {
+      const parts = derKids(der, e);
+      exts.set(hex(body(der, parts[0])), body(der, parts[parts.length - 1]));
+      if (hex(body(der, parts[0])) === OID_BASIC_CONSTRAINTS) {
+        const octet = parts[parts.length - 1];
+        const seq = derAt(der, octet.body);
+        const inner = derKids(der, seq);
+        isCA = inner.length > 0 && inner[0].tag === 0x01 && der[inner[0].body] !== 0;
+      }
+    }
+  }
+  const sigBits = body(der, sig).slice(1); // skip unused-bits byte
+  return {
+    tbs: raw(der, tbs), alg: hex(body(der, derKids(der, alg)[0])), sig: sigBits,
+    issuer: raw(der, issuer), subject: raw(der, subject), spki: raw(der, spki),
+    notBefore: parseTime(der, nb), notAfter: parseTime(der, na), isCA, exts, serial: serialOf(body(der, serial)),
+  };
+}
+function derSigToRaw(sig, size) {
+  const seq = derAt(sig, 0);
+  const [r, s] = derKids(sig, seq).map((n) => { let v = body(sig, n); while (v.length > size && v[0] === 0) v = v.slice(1); const o = new Uint8Array(size); o.set(v, size - v.length); return o; });
+  return concat(r, s);
+}
+const p384 = (spki) => crypto.subtle.importKey("spki", spki, { name: "ECDSA", namedCurve: "P-384" }, false, ["verify"]);
+const verify384 = (key, rawSig, data) => crypto.subtle.verify({ name: "ECDSA", hash: "SHA-384" }, key, rawSig, data);
+
+// ---------------- RIPEMD-160 and bech32, for the pool address ----------------
+function ripemd160(msg) {
+  const zl = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,7,4,13,1,10,6,15,3,12,0,9,5,2,14,11,8,3,10,14,4,9,15,8,1,2,7,0,6,13,11,5,12,1,9,11,10,0,8,12,4,13,3,7,15,14,5,6,2,4,0,5,9,7,12,2,10,14,1,3,8,11,6,15,13];
+  const zr = [5,14,7,0,9,2,11,4,13,6,15,8,1,10,3,12,6,11,3,7,0,13,5,10,14,15,8,12,4,9,1,2,15,5,1,3,7,14,6,9,11,8,12,2,10,0,4,13,8,6,4,1,3,11,15,0,5,12,2,13,9,7,10,14,12,15,10,4,1,5,8,7,6,2,13,14,0,3,9,11];
+  const sl = [11,14,15,12,5,8,7,9,11,13,14,15,6,7,9,8,7,6,8,13,11,9,7,15,7,12,15,9,11,7,13,12,11,13,6,7,14,9,13,15,14,8,13,6,5,12,7,5,11,12,14,15,14,15,9,8,9,14,5,6,8,6,5,12,9,15,5,11,6,8,13,12,5,12,13,14,11,8,5,6];
+  const sr = [8,9,9,11,13,15,15,5,7,7,8,11,14,14,12,6,9,13,15,7,12,8,9,11,7,7,12,7,6,15,13,11,9,7,15,11,8,6,6,14,12,13,5,14,13,13,7,5,15,5,8,11,14,14,6,14,6,9,12,9,12,5,15,8,8,5,12,9,12,5,14,6,8,13,6,5,15,13,11,11];
+  const kl = [0x00000000, 0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xa953fd4e];
+  const kr = [0x50a28be6, 0x5c4dd124, 0x6d703ef3, 0x7a6d76e9, 0x00000000];
+  const f = (j, x, y, z) => j < 16 ? x ^ y ^ z : j < 32 ? (x & y) | (~x & z) : j < 48 ? (x | ~y) ^ z : j < 64 ? (x & z) | (y & ~z) : x ^ (y | ~z);
+  const rotl = (x, n) => (x << n) | (x >>> (32 - n));
+  const len = msg.length, padLen = ((len + 8) >> 6) * 64 + 64;
+  const m = new Uint8Array(padLen); m.set(msg); m[len] = 0x80;
+  const bits = len * 8; for (let i = 0; i < 8; i++) m[padLen - 8 + i] = Math.floor(bits / 2 ** (8 * i)) & 255;
+  let h0 = 0x67452301, h1 = 0xefcdab89, h2 = 0x98badcfe, h3 = 0x10325476, h4 = 0xc3d2e1f0;
+  for (let o = 0; o < padLen; o += 64) {
+    const X = []; for (let i = 0; i < 16; i++) X[i] = m[o + 4 * i] | (m[o + 4 * i + 1] << 8) | (m[o + 4 * i + 2] << 16) | (m[o + 4 * i + 3] << 24);
+    let al = h0, bl = h1, cl = h2, dl = h3, el = h4, ar = h0, br = h1, cr = h2, dr = h3, er = h4;
+    for (let j = 0; j < 80; j++) {
+      let t = (rotl((al + f(j, bl, cl, dl) + X[zl[j]] + kl[j >> 4]) | 0, sl[j]) + el) | 0;
+      al = el; el = dl; dl = rotl(cl, 10); cl = bl; bl = t;
+      t = (rotl((ar + f(79 - j, br, cr, dr) + X[zr[j]] + kr[j >> 4]) | 0, sr[j]) + er) | 0;
+      ar = er; er = dr; dr = rotl(cr, 10); cr = br; br = t;
+    }
+    const t = (h1 + cl + dr) | 0;
+    h1 = (h2 + dl + er) | 0; h2 = (h3 + el + ar) | 0; h3 = (h4 + al + br) | 0; h4 = (h0 + bl + cr) | 0; h0 = t;
+  }
+  const out = new Uint8Array(20);
+  [h0, h1, h2, h3, h4].forEach((h, i) => { for (let k = 0; k < 4; k++) out[4 * i + k] = (h >>> (8 * k)) & 255; });
+  return out;
+}
+function bech32Segwit(hrp, version, program) {
+  const CH = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+  const polymod = (v) => { const G = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]; let c = 1; for (const x of v) { const b = c >> 25; c = ((c & 0x1ffffff) << 5) ^ x; for (let i = 0; i < 5; i++) if ((b >> i) & 1) c ^= G[i]; } return c; };
+  const data = [version]; let acc = 0, n = 0;
+  for (const x of program) { acc = (acc << 8) | x; n += 8; while (n >= 5) { n -= 5; data.push((acc >> n) & 31); } }
+  if (n) data.push((acc << (5 - n)) & 31);
+  const expand = [...hrp].map((c) => c.charCodeAt(0) >> 5).concat([0], [...hrp].map((c) => c.charCodeAt(0) & 31));
+  const pm = polymod(expand.concat(data, [0, 0, 0, 0, 0, 0])) ^ 1;
+  const checksum = [0, 1, 2, 3, 4, 5].map((i) => (pm >> (5 * (5 - i))) & 31);
+  return hrp + "1" + data.concat(checksum).map((d) => CH[d]).join("");
+}
+
+// ---------------- Intel TDX: certificates, revocation lists, TCB ----------------
+const le = (b, o, n) => { let v = 0; for (let i = n - 1; i >= 0; i--) v = v * 256 + b[o + i]; return v; };
+const need = (cond, msg) => { if (!cond) throw new Error(msg); };
+const OID_ECDSA_SHA256 = "2a8648ce3d040302";
+const OID_SGX = "2a864886f84d010d01"; // 1.2.840.113741.1.13.1, Intel's extension in a PCK certificate
+const pemCerts = (text) => [...String(text).matchAll(/-----BEGIN CERTIFICATE-----([A-Za-z0-9+\/=\s]+?)-----END CERTIFICATE-----/g)]
+  .map((m) => Uint8Array.from(atob(m[1].replace(/\s+/g, "")), (c) => c.charCodeAt(0)));
+const p256 = (spki) => crypto.subtle.importKey("spki", spki, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+const verify256 = (key, rawSig, data) => crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, rawSig, data);
+const utf8 = (s) => new TextEncoder().encode(s);
+
+function parseCrl(der) {
+  const [tbs, alg, sig] = derKids(der, derAt(der, 0));
+  let k = derKids(der, tbs);
+  if (k[0].tag === 0x02) k = k.slice(1); // version
+  const [, issuer, thisUpdate, ...rest] = k;
+  let i = 0, nextUpdate = null;
+  if (rest[i] && (rest[i].tag === 0x17 || rest[i].tag === 0x18)) nextUpdate = parseTime(der, rest[i++]);
+  const revoked = new Set();
+  if (rest[i] && rest[i].tag === 0x30) for (const e of derKids(der, rest[i])) revoked.add(serialOf(body(der, derKids(der, e)[0])));
+  return { tbs: raw(der, tbs), alg: hex(body(der, derKids(der, alg)[0])), sig: body(der, sig).slice(1),
+    issuer: raw(der, issuer), thisUpdate: parseTime(der, thisUpdate), nextUpdate, revoked };
+}
+async function checkCrl(der, issuerCert, now, label) {
+  const crl = parseCrl(der);
+  need(eq(crl.issuer, issuerCert.subject) && crl.alg === OID_ECDSA_SHA256, `${label}: issued by someone else`);
+  need(await verify256(await p256(issuerCert.spki), derSigToRaw(crl.sig, 32), crl.tbs), `${label}: signature is invalid`);
+  need(now >= crl.thisUpdate && crl.nextUpdate !== null && now <= crl.nextUpdate, `${label}: out of date (is your computer's clock right?)`);
+  return crl;
+}
+// `ders`: leaf first, Intel's root last. Every signature, validity window and revocation is checked.
+async function intelChain(ders, crls, now, label) {
+  need(ders.length >= 2 && ders.length <= 4, `${label}: the chain has ${ders.length} certificate(s)`);
+  need(hex(await sha("SHA-256", ders[ders.length - 1])) === CONFIG.intelRootSha256, `${label}: the chain does not end at Intel's root`);
+  const c = ders.map(parseCert);
+  for (let i = 0; i < c.length; i++) {
+    const last = i === c.length - 1, parent = c[last ? i : i + 1];
+    need(now >= c[i].notBefore && now <= c[i].notAfter, `${label}: certificate ${i} is expired or not yet valid (is your computer's clock right?)`);
+    need(parent.isCA, `${label}: certificate ${i} is issued by a certificate that may not issue`);
+    need(eq(c[i].issuer, parent.subject) && c[i].alg === OID_ECDSA_SHA256, `${label}: certificate ${i} names another issuer`);
+    need(await verify256(await p256(parent.spki), derSigToRaw(c[i].sig, 32), c[i].tbs), `${label}: the signature on certificate ${i} is invalid`);
+    if (!last) {
+      const crl = crls.find((x) => eq(x.issuer, c[i].issuer));
+      need(crl, `${label}: no revocation list covers certificate ${i}`);
+      need(!crl.revoked.has(c[i].serial), `${label}: certificate ${i} is revoked`);
+    }
+  }
+  return c;
+}
+// CPU and PCE security versions and the platform model, from the PCK certificate
+function pckTcb(cert) {
+  const ext = cert.exts.get(OID_SGX);
+  need(ext, "the PCK certificate has no Intel extension");
+  const out = {};
+  for (const e of derKids(ext, derAt(ext, 0))) {
+    const [o, v] = derKids(ext, e), id = hex(body(ext, o));
+    if (id === OID_SGX + "04") out.fmspc = hex(body(ext, v));
+    if (id === OID_SGX + "02") for (const t of derKids(ext, v)) {
+      const [to, tv] = derKids(ext, t), tid = hex(body(ext, to)), val = body(ext, tv);
+      if (tid === OID_SGX + "0211") out.pceSvn = val.reduce((n, x) => n * 256 + x, 0);
+      if (tid === OID_SGX + "0212") out.cpuSvn = val;
+    }
+  }
+  need(out.fmspc && out.fmspc.length === 12 && out.cpuSvn && out.cpuSvn.length === 16 && out.pceSvn !== undefined, "the PCK certificate does not give the platform's versions");
+  return out;
+}
+// Intel's signed JSON (TCB info, QE identity): signer issued directly by the root, signature, dates
+async function intelJson(text, sigHex, chainPem, crls, now, label) {
+  const ders = pemCerts(chainPem);
+  need(ders.length === 2, `${label}: the signer must be issued directly by Intel's root`);
+  const chain = await intelChain(ders, crls, now, label);
+  need(typeof text === "string" && await verify256(await p256(chain[0].spki), unhex(String(sigHex)), utf8(text)), `${label}: Intel's signature is invalid`);
+  const j = JSON.parse(text), from = Date.parse(j.issueDate), to = Date.parse(j.nextUpdate);
+  need(from <= now && now <= to, `${label}: out of date (is your computer's clock right?)`);
+  return j;
+}
+// How Intel's verifier folds the status of one part (TDX module, quoting enclave) into the platform's
+const converge = (self, part) => part === "Revoked" ? "Revoked"
+  : part !== "OutOfDate" ? self
+  : ["UpToDate", "SWHardeningNeeded"].includes(self) ? "OutOfDate"
+  : ["ConfigurationNeeded", "ConfigurationAndSWHardeningNeeded"].includes(self) ? "OutOfDateConfigurationNeeded" : self;
+const KNOWN_STATUS = ["UpToDate", "OutOfDate", "ConfigurationNeeded", "Revoked", "OutOfDateConfigurationNeeded", "SWHardeningNeeded", "ConfigurationAndSWHardeningNeeded"];
+const svns = (list) => { need(Array.isArray(list) && list.length === 16, "TCB level without 16 components"); return list.map((x) => x.svn); };
+const cmpDesc = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return b[i] - a[i]; return 0; };
+const maskedEq = (got, want, mask) => got.every((x, i) => (x & mask[i]) === (want[i] & mask[i]));
+
+// Checks a TDX quote through Intel's root. Returns the TD report body and what was found.
+async function verifyQuote(q, c, now) {
+  need(q.length >= 636 && le(q, 0, 2) === 4 && le(q, 2, 2) === 2 && le(q, 4, 4) === 0x81, "not an Intel TDX quote, version 4, signed with P-256");
+  const signedPart = q.slice(0, 632), b = q.slice(48, 632);
+  const sigLen = le(q, 632, 4), sd = q.slice(636, 636 + sigLen);
+  need(sd.length === sigLen && sigLen >= 134 && le(sd, 128, 2) === 6, "the quote's signature block is cut short or of another kind");
+  const quoteSig = sd.slice(0, 64), attKey = sd.slice(64, 128);
+  const cdLen = le(sd, 130, 4), cd = sd.slice(134, 134 + cdLen);
+  need(cd.length === cdLen && cdLen >= 456, "the quote's certification data is cut short");
+  const qeReport = cd.slice(0, 384), qeSig = cd.slice(384, 448), authLen = le(cd, 448, 2), auth = cd.slice(450, 450 + authLen);
+  need(authLen === 32 && cd.length >= 456 + authLen, "odd quoting-enclave authentication data");
+  const innerType = le(cd, 450 + authLen, 2), innerLen = le(cd, 452 + authLen, 4);
+  const pem = innerType === 5 ? new TextDecoder().decode(cd.slice(456 + authLen, 456 + authLen + innerLen)) : c.pck_certificate_chain;
+  need(pem, "the quote carries no PCK certificate chain");
+
+  // 1. certificates and revocation lists
+  const pckDers = pemCerts(pem);
+  need(pckDers.length >= 2 && hex(await sha("SHA-256", pckDers[pckDers.length - 1])) === CONFIG.intelRootSha256, "the PCK chain does not end at Intel's root");
+  const root = parseCert(pckDers[pckDers.length - 1]);
+  const rootCrl = await checkCrl(unhex(String(c.root_ca_crl)), root, now, "Intel root revocation list");
+  const crlIssuer = await intelChain(pemCerts(c.pck_crl_issuer_chain), [rootCrl], now, "PCK revocation list issuer");
+  const pckCrl = await checkCrl(unhex(String(c.pck_crl)), crlIssuer[0], now, "PCK revocation list");
+  const crls = [rootCrl, pckCrl];
+  const pck = await intelChain(pckDers, crls, now, "PCK chain");
+  const platform = pckTcb(pck[0]);
+
+  // 2. the quoting enclave: signed by this machine's PCK key, and it vouches for the attestation key
+  need(await verify256(await p256(pck[0].spki), qeSig, qeReport), "the quoting enclave's report is not signed by this machine's PCK key");
+  need(eq(qeReport.slice(320, 352), await sha("SHA-256", concat(attKey, auth))), "the quoting enclave does not vouch for the attestation key");
+  const qeId = await intelJson(c.qe_identity, c.qe_identity_signature, c.qe_identity_issuer_chain, crls, now, "QE identity");
+  need(qeId.id === "TD_QE" && [2, 3].includes(qeId.version), "the QE identity is not for TDX");
+  need(eq(qeReport.slice(128, 160), unhex(qeId.mrsigner)), "the quoting enclave is not signed by Intel");
+  need((qeReport[48] & 2) === 0, "the quoting enclave runs in debug mode");
+  need(le(qeReport, 256, 2) === qeId.isvprodid, "the quoting enclave is another product");
+  need(maskedEq(qeReport.slice(16, 20), unhex(qeId.miscselect), unhex(qeId.miscselectMask)), "the quoting enclave has other MISCSELECT bits");
+  need(maskedEq(qeReport.slice(48, 64), unhex(qeId.attributes), unhex(qeId.attributesMask)), "the quoting enclave has other attributes");
+  const qeSvn = le(qeReport, 258, 2), qeLevel = qeId.tcbLevels.find((l) => qeSvn >= l.tcb.isvsvn);
+  need(qeLevel && ["UpToDate", "OutOfDate", "ConfigurationNeeded", "Revoked", "OutOfDateConfigurationNeeded"].includes(qeLevel.tcbStatus), "the quoting enclave's version is not known to Intel");
+
+  // 3. the quote itself
+  const ak = await crypto.subtle.importKey("raw", concat(Uint8Array.of(4), attKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  need(await verify256(ak, quoteSig, signedPart), "the quote is not signed by the attestation key: its content was changed");
+
+  // 4. is this processor and TDX module patched
+  const tcb = await intelJson(c.tcb_info, c.tcb_info_signature, c.tcb_info_issuer_chain, crls, now, "TCB info");
+  need(tcb.id === "TDX" && tcb.version >= 3, "the TCB info is not for TDX");
+  need(String(tcb.fmspc).toLowerCase() === platform.fmspc, "the TCB info is for another processor model");
+  const teeSvn = b.slice(0, 16), skip = teeSvn[1] > 0 ? 2 : 0;
+  const levels = tcb.tcbLevels.map((l) => ({ l, sgx: svns(l.tcb.sgxtcbcomponents), tdx: svns(l.tcb.tdxtcbcomponents) }))
+    .sort((x, y) => cmpDesc(x.sgx, y.sgx) || y.l.tcb.pcesvn - x.l.tcb.pcesvn || cmpDesc(x.tdx, y.tdx));
+  const hit = levels.find((x) => x.sgx.every((s, i) => platform.cpuSvn[i] >= s) && platform.pceSvn >= x.l.tcb.pcesvn && x.tdx.every((s, i) => i < skip || teeSvn[i] >= s));
+  need(hit && KNOWN_STATUS.includes(hit.l.tcbStatus), "Intel lists no TCB level for this platform");
+  let status = hit.l.tcbStatus;
+  const advisories = new Set(hit.l.advisoryIDs || []);
+  let mod = tcb.tdxModule;
+  if (teeSvn[1] > 0) {
+    const id = "TDX_" + teeSvn[1].toString(16).toUpperCase().padStart(2, "0");
+    mod = (tcb.tdxModuleIdentities || []).find((x) => String(x.id).toUpperCase() === id);
+    need(mod, `Intel lists no TDX module ${id}`);
+    const ml = mod.tcbLevels.find((l) => teeSvn[0] >= l.tcb.isvsvn);
+    need(ml && ["UpToDate", "OutOfDate", "Revoked"].includes(ml.tcbStatus), "the TDX module's version is not known to Intel");
+    status = converge(status, ml.tcbStatus);
+    for (const a of ml.advisoryIDs || []) advisories.add(a);
+  }
+  need(mod, "the TCB info names no TDX module");
+  const seamAttr = b.slice(112, 120), seamMask = unhex(mod.attributesMask);
+  need(eq(b.slice(64, 112), unhex(mod.mrsigner)), "the TDX module is not signed by Intel");
+  need(maskedEq(seamAttr, unhex(mod.attributes), seamMask) && seamAttr.every((x, i) => (x & ~seamMask[i] & 255) === 0), "the TDX module has other attributes");
+  status = converge(status, qeLevel.tcbStatus);
+  for (const a of qeLevel.advisoryIDs || []) advisories.add(a);
+
+  // 5. the TD's own attributes
+  const at = b.slice(120, 128), bit = (n) => (at[n >> 3] >> (n & 7)) & 1;
+  const defined = [0, 4, 5, 6, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 62, 63];
+  const flaws = [];
+  if (bit(0)) flaws.push("debug mode is on");
+  if (at[0] & 0x70) flaws.push("profiling is on");
+  for (let n = 0; n < 64; n++) if (bit(n) && !defined.includes(n)) flaws.push(`reserved bit ${n} is set`);
+  if (bit(29)) flaws.push("the TD can be migrated");
+  if (bit(17)) flaws.push("a service TD is attached");
+  if (!bit(28)) flaws.push("SEPT_VE_DISABLE is off");
+  return { body: b, status, advisories: [...advisories], flaws, certs: pck.length, fmspc: platform.fmspc };
+}
+
+// ---------------- what dstack measured into RTMR3 ----------------
+const RUNTIME_EVENT = 0x08000001;
+async function replayRtmr3(eventLog, rtmr3) {
+  const events = typeof eventLog === "string" ? JSON.parse(eventLog) : eventLog;
+  need(Array.isArray(events), "the event log is not a list");
+  let mr = new Uint8Array(48);
+  const rt = {};
+  const names = { "compose-hash": "composeHash", "app-id": "appId", "instance-id": "instanceId", "key-provider": "keyProvider" };
+  for (const e of events) {
+    if (e.imr !== 3) continue;
+    // dstack writes only runtime events to RTMR3. Another type would be folded in by the digest the
+    // log states, unread, and a genuine compose-hash could hide behind such a label.
+    need(e.event_type === RUNTIME_EVENT, "an RTMR3 event of another type is in the event log");
+    let d;
+    {
+      const v = e.version === undefined || e.version === null ? "1" : String(e.version).toLowerCase().replace(/^v/, "");
+      need(v === "1" || v === "2", `unknown event log version ${e.version}`);
+      const name = String(e.event), payload = unhex(e.event_payload || "");
+      need(/^[\x21-\x7e]*$/.test(name) && !/["\\:]/.test(name), "odd runtime event name");
+      // the digest is computed here from name and payload, never taken from the log
+      const pre = v === "2" ? utf8(`{"name":"${name}","payload":"${hex(payload)}","type":${RUNTIME_EVENT}}`)
+        : concat(Uint8Array.of(1, 0, 0, 8), utf8(":" + name + ":"), payload);
+      d = await sha("SHA-384", pre);
+      if (names[name]) { need(rt[names[name]] === undefined, `${name} appears twice in the event log`); rt[names[name]] = payload; }
+    }
+    mr = await sha("SHA-384", concat(mr, d));
+  }
+  need(eq(mr, rtmr3), "the event log does not reproduce RTMR3");
+  need(rt.composeHash && rt.composeHash.length === 32 && rt.appId && rt.appId.length > 0, "no compose hash or app id in the event log");
+  return rt;
+}
+// The 64 bytes our enclave puts in a quote: sha512 over what the document binds
+async function reportData(nonce, publicKey, userData) {
+  const parts = [utf8("enclave-tdx-doc-v1")];
+  for (const p of [nonce, publicKey, userData]) {
+    if (p === null) { parts.push(Uint8Array.of(0)); continue; }
+    const len = new Uint8Array(8); new DataView(len.buffer).setUint32(4, p.length);
+    parts.push(Uint8Array.of(1), len, p);
+  }
+  return sha("SHA-512", concat(...parts));
+}
+
+// ---------------- the checks ----------------
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let rows = [], uncompared = [];
+// `detail` is text from the document or the server and is always escaped; {html} is for markup written here
+function addRow(state, what, why, detail) { rows.push({ state, what, why, detail }); render(); }
+function render() {
+  $("resultCard").style.display = rows.length ? "block" : "none";
+  const label = { ok: "PASS", bad: "FAIL", info: "INFO" };
+  const show = (d) => d && typeof d === "object" ? d.html : esc(d);
+  $("checks").innerHTML = rows.map((r) => `<li><span class="tag ${r.state}">${label[r.state]}</span><div><div class="what">${esc(r.what)}</div>${r.why ? `<div class="why">${esc(r.why)}</div>` : ""}${r.detail ? `<div class="detail mono hash">${show(r.detail)}</div>` : ""}</div></li>`).join("");
+}
+function verdict(cls, title, sub) {
+  const v = $("verdict"); v.className = cls;
+  v.innerHTML = `${esc(title)}<small>${esc(sub)}</small>`;
+  v.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+class Refused extends Error {}
+const must = (cond, what, why, detailOk, detailBad) => {
+  if (!cond) { addRow("bad", what, why, detailBad); throw new Refused(what); }
+  addRow("ok", what, why, detailOk);
+};
+// Compare a value from the document with a published one. An empty published value is not a pass.
+function compare(id, what, why, got) {
+  const want = $(id).value.trim().toLowerCase().replace(/^0x/, "");
+  if (!want) { uncompared.push(what); addRow("info", `${what}: not compared`, "No published value is entered in section 2, so this only shows what the enclave runs.", got); return; }
+  must(got === want, `${what} is the published one`, why, got, `document: ${got}\npublished: ${want}`);
+}
+
+async function checkTdx(att, nonce) {
+  must(typeof att.quote === "string" && att.collateral && typeof att.collateral === "object" && typeof att.nonce === "string",
+    "The document is an Intel TDX quote with Intel's signed data", "", "", "the document has no quote or no collateral");
+  let v;
+  try { v = await verifyQuote(unhex(att.quote), att.collateral, Date.now()); }
+  catch (e) { addRow("bad", "The quote is signed by real Intel TDX hardware", "", String(e.message || e)); throw new Refused("quote"); }
+  addRow("ok", "The quote is signed by real Intel TDX hardware",
+    `A chain of ${v.certs} certificates leads from this machine's key to Intel's root, which is pinned in this page. None is revoked. The quoting enclave is Intel's, and one changed byte would break the signature.`,
+    `processor model ${v.fmspc}`);
+  must(["UpToDate", "SWHardeningNeeded"].includes(v.status), "The processor and its TDX module are patched",
+    "Intel's own list of security versions, signed by Intel, is compared with this machine.",
+    `status ${v.status}` + (v.advisories.length ? `, advisories: ${v.advisories.join(", ")}` : ""), `status ${v.status}`);
+  must(v.flaws.length === 0, "Debug mode is off", "In debug mode the host can read the enclave's memory. Migration and service TDs are refused too.", "", v.flaws.join("; "));
+
+  const b = v.body, mr = (o) => b.slice(o, o + 48);
+  let rt;
+  try { rt = await replayRtmr3(att.event_log, mr(472)); }
+  catch (e) { addRow("bad", "The boot log matches what the hardware measured", "", String(e.message || e)); throw new Refused("rtmr3"); }
+  addRow("ok", "The boot log matches what the hardware measured",
+    "The log is replayed here and gives exactly the RTMR3 in the signed quote, so its entries below are what the hardware recorded.", "");
+
+  compare("composeHash", "The app's compose file", "It pins our container image by digest, so this fixes the exact code.", hex(rt.composeHash));
+  compare("appId", "The app id", "", hex(rt.appId));
+  let kp = null;
+  try { kp = JSON.parse(new TextDecoder().decode(rt.keyProvider || new Uint8Array(0))); } catch { kp = null; }
+  must(kp && kp.name === "kms", "The enclave's keys come from a key service",
+    "Not from a key kept on one machine, and not from nowhere.", "", "key provider: " + new TextDecoder().decode(rt.keyProvider || new Uint8Array(0)));
+  compare("kmsId", "The key service", "", String(kp.id || "").toLowerCase());
+  compare("mrtd", "The firmware (MRTD)", "", hex(mr(136)));
+  compare("rtmr0", "The virtual machine's configuration (RTMR0)", "", hex(mr(328)));
+  compare("rtmr1", "The kernel (RTMR1)", "", hex(mr(376)));
+  compare("rtmr2", "The initrd and boot parameters (RTMR2)", "", hex(mr(424)));
+
+  const opt = (k) => typeof att[k] === "string" ? unhex(att[k]) : null;
+  const docNonce = unhex(att.nonce), pk = opt("user_data");
+  must(eq(b.slice(520, 584), await reportData(docNonce, opt("public_key"), pk)), "The quote was made for this document",
+    "The nonce and the pool key are hashed into the signed quote, so neither can be swapped.", "", "the quote binds another nonce or another key");
+  if (nonce) {
+    must(eq(docNonce, utf8(nonce)), "The document was made just now, for your request",
+      "Your random nonce is inside the signed quote, so this is not an old recording.", `nonce ${nonce}`,
+      "nonce in the document: " + new TextDecoder().decode(docNonce));
+  } else {
+    addRow("info", "Freshness was not checked", "Without a nonce there is no telling when this document was made. Use the button for a full check.", "");
+  }
+  return pk;
+}
+
+async function checkNitro(att, nonce, live) {
+  must(typeof att.doc === "string", "The document is an AWS Nitro attestation", "", "", "the document has no doc field");
+  let top = cborDecode(unhex(att.doc));
+  if (top && top.tag === 18) top = top.value;
+  const [prot, , payloadBytes, coseSig] = top;
+  const alg = cborDecode(prot).get(1);
+  const p = cborDecode(payloadBytes);
+  const leafDer = p.get("certificate"), bundle = p.get("cabundle");
+  must(alg === -35 && p.get("digest") === "SHA384" && leafDer && Array.isArray(bundle) && bundle.length > 0,
+    "The document has the AWS format", "COSE_Sign1 with ES384.", "", `alg ${alg}`);
+
+  // chain: pinned root -> intermediates -> leaf
+  const rootHash = hex(await sha("SHA-256", bundle[0]));
+  must(rootHash === CONFIG.rootSha256, "The certificate chain starts at the AWS Nitro root",
+    "The root is pinned in this page and equals the certificate AWS publishes.", rootHash, `root in the document: ${rootHash}`);
+  const docTime = p.get("timestamp");
+  const chain = [...bundle, leafDer].map(parseCert);
+  for (let i = 1; i < chain.length; i++) {
+    const parent = chain[i - 1], child = chain[i];
+    const ok = parent.isCA && eq(child.issuer, parent.subject) && child.alg === OID_ECDSA_SHA384 &&
+      await verify384(await p384(parent.spki), derSigToRaw(child.sig, 48), child.tbs);
+    if (!ok) { addRow("bad", `Certificate ${i} is signed by the one before it`, "", "the certificate's signature is invalid"); throw new Refused("chain"); }
+  }
+  const inTime = chain.every((c) => docTime >= c.notBefore && docTime <= c.notAfter);
+  must(inTime, `All ${chain.length} certificates are valid`, "Each is signed by the one above it and was in date when the document was made.",
+    "", "a certificate is expired or not yet valid");
+
+  const sigStructure = concat(cborHead(4, 4), cborText("Signature1"), cborBytes(prot), cborBytes(new Uint8Array(0)), cborBytes(payloadBytes));
+  const sigOk = await verify384(await p384(chain[chain.length - 1].spki), coseSig, sigStructure);
+  must(sigOk, "The content is signed by AWS Nitro hardware",
+    "One changed byte would break this signature.", "", "the document's signature is invalid: its content was changed");
+
+  const pcrs = p.get("pcrs");
+  const got = [0, 1, 2].map((i) => hex(pcrs.get(i)));
+  must(!/^0+$/.test(got[0]), "Debug mode is off",
+    "In debug mode an outsider can look inside the enclave. AWS then sets the PCRs to zero, and that is refused.", "", "PCR0 is zero: the enclave runs in debug mode");
+  compare("pcr0", "The enclave image (PCR0)", "The fingerprint in the document is compared with the value in section 2.", got[0]);
+  compare("pcr1", "The kernel and boot (PCR1)", "", got[1]);
+  compare("pcr2", "The pool application (PCR2)", "", got[2]);
+
+  const docNonce = p.get("nonce");
+  const age = Math.max(0, Math.round((Date.now() - docTime) / 1000));
+  if (nonce) {
+    must(docNonce && eq(docNonce, utf8(nonce)), "The document was made just now, for your request",
+      "Your random nonce is inside the document, so this is not an old recording.", `nonce ${nonce}, made ${age} seconds ago`,
+      `nonce in the document: ${docNonce ? new TextDecoder().decode(docNonce) : "none"}`);
+    if (live) must(age <= CONFIG.maxAgeSec, "The document's time is sane", "", `${age} seconds ago`, `${age} seconds ago`);
+  } else {
+    addRow("info", "Freshness was not checked", "Without a nonce there is no telling that this document is new. Use the button for a full check.", `made ${new Date(docTime).toISOString()}`);
+  }
+  return p.get("user_data");
+}
+
+async function check(att, nonce, live) {
+  rows = []; uncompared = []; render(); $("verdict").className = "";
+  try {
+    const mode = att && att.mode;
+    must(mode === "tdx" || mode === "nitro", "The document comes from real enclave hardware",
+      "An enclave outside real hardware can only make unsigned documents.", "", mode ? `mode: ${mode}` : "unknown format");
+    const pk = mode === "tdx" ? await checkTdx(att, nonce) : await checkNitro(att, nonce, live);
+
+    must(pk && pk.length === 33 && (pk[0] === 2 || pk[0] === 3), "The pool key was made inside this enclave",
+      "The pool's public key is signed by the hardware in the same document.", hex(pk || []), "the document carries no pool key");
+    const net = $("network").value;
+    const addr = bech32Segwit({ mainnet: "bc", regtest: "bcrt" }[net] || "tb", 0, ripemd160(await sha("SHA-256", pk)));
+    addRow("ok", "Pool address", "Derived from the key above. Only the enclave can spend from it.", { html: `<span class="addr">${esc(addr)}</span>` });
+
+    const explorer = { mainnet: "https://mempool.space", signet: "https://mempool.space/signet", testnet: "https://mempool.space/testnet" }[net];
+    if (explorer) {
+      try {
+        const a = await (await fetch(`${explorer}/api/address/${addr}`)).json();
+        const sats = a.chain_stats.funded_txo_sum - a.chain_stats.spent_txo_sum;
+        addRow("info", `Balance of the pool address on Bitcoin ${net}`, "From mempool.space. This is information, not part of the proof.",
+          { html: `${Number(sats).toLocaleString("en-US")} sats confirmed, ${Number(a.chain_stats.tx_count)} transactions. <a href="${explorer}/address/${esc(addr)}" target="_blank" rel="noopener">See it on mempool.space</a>` });
+      } catch (e) {
+        addRow("info", "The balance could not be fetched", "mempool.space cannot be reached from this browser.", "");
+      }
+    }
+    if (uncompared.length) {
+      verdict("wait", "The hardware proof is valid, but the code was not compared.",
+        `Signature, chain, nonce and pool key all hold. Not compared with a published value: ${uncompared.join(", ")}. Enter the values from our public repository in section 2 and check again.`);
+    } else {
+      verdict("ok", "Valid proof: the pool key exists only in an enclave that runs the published code.",
+        "The hardware signature, the certificate chain, the code's fingerprints, the nonce and the pool key all match.");
+    }
+  } catch (e) {
+    if (!(e instanceof Refused)) addRow("bad", "The document cannot be read", "", String(e.message || e));
+    verdict("bad", "The proof is NOT valid. Do not send funds.", "See the failed line below.");
+  }
+}
+
+// ---------------- wiring ----------------
+// Published values come from CONFIG above, or from the link that opened this page (#compose=..&app=..)
+const FIELDS = { composeHash: "compose", appId: "app", kmsId: "kms", mrtd: "mrtd", rtmr0: "rtmr0", rtmr1: "rtmr1", rtmr2: "rtmr2", pcr0: "pcr0", pcr1: "pcr1", pcr2: "pcr2" };
+const fromLink = new URLSearchParams(location.hash.replace(/^#/, ""));
+for (const [id, key] of Object.entries(FIELDS)) $(id).value = fromLink.get(key) || CONFIG[id] || "";
+$("gateway").value = fromLink.get("gw") || CONFIG.gateway || (location.protocol.startsWith("http") ? location.origin : "");
+$("network").value = ["mainnet", "signet", "testnet", "regtest"].includes(fromLink.get("net")) ? fromLink.get("net") : CONFIG.network;
+$("rootPin").textContent = CONFIG.rootSha256;
+$("intelPin").textContent = CONFIG.intelRootSha256;
+
+$("live").onclick = async () => {
+  const btn = $("live"); btn.disabled = true;
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
+  $("nonceShow").textContent = `nonce ${nonce}`;
+  try {
+    const base = $("gateway").value.trim().replace(/\/$/, "");
+    const r = await fetch(`${base}/attest?nonce=${nonce}`, { cache: "no-store" });
+    const att = await r.json();
+    if (att.error) throw new Error(att.error);
+    await check(att, nonce, true);
+  } catch (e) {
+    rows = []; addRow("bad", "The pool server does not answer", "No proof could be asked for. Try again later.", String(e.message || e));
+    verdict("bad", "No proof yet.", "The pool server cannot be reached.");
+  } finally { btn.disabled = false; }
+};
+$("checkFile").onclick = async () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  let att;
+  try { att = JSON.parse(await f.text()); } catch { att = null; }
+  await check(att, $("fileNonce").value.trim(), false);
+};
+</script>
+</body>
+</html>

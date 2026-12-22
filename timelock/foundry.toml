@@ -1,0 +1,12 @@
+# The timelock that owns the mainnet app contract: OpenZeppelin TimelockController 5.6.1, unchanged,
+# flattened into one file so it builds offline and verifies on Etherscan as is.
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = []
+solc = "0.8.30"
+offline = true
+optimizer = true
+optimizer_runs = 200
+evm_version = "cancun"

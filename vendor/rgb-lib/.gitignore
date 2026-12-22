@@ -1,0 +1,9 @@
+**/data
+**/example
+**/rgblib.h*
+**/target
+**/tests/tmp
+**/tests/lists
+**/tests/hub
+/.vim
+/.vscode

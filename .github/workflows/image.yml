@@ -1,0 +1,42 @@
+# Builds the Phala (TDX) image on an x86_64 runner and pushes it to GitHub's registry.
+# Run it by hand: Actions -> image -> Run workflow (network: signet or mainnet).
+# The digest it prints is what phala/compose.sh pins.
+name: image
+on:
+  workflow_dispatch:
+    inputs:
+      network:
+        description: signet or mainnet
+        required: true
+        default: signet
+        type: choice
+        options: [signet, mainnet]
+      release:
+        description: release number (part of the image, so of the compose hash)
+        required: true
+        default: "1"
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: build (reproducible)
+        env:
+          BITCOIN_NETWORK: ${{ inputs.network }}
+          RELEASE: ${{ inputs.release }}
+        run: bash phala/build-image.sh enclave-tdx:${{ inputs.network }}-r${{ inputs.release }}
+      - name: push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMG=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/enclave-tdx:${{ inputs.network }}-r${{ inputs.release }}
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag enclave-tdx:${{ inputs.network }}-r${{ inputs.release }} "$IMG"
+          docker push "$IMG"
+          D=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMG")
+          echo "image: $D" | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum data/phala/*.image.tar | tee -a "$GITHUB_STEP_SUMMARY"
