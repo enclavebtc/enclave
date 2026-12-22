@@ -58,8 +58,8 @@ Release **13** runs now. Its fingerprints, compose file and contract addresses a
 ## Changing the code
 
 The app contract on Ethereum decides which code may receive the enclave's sealing key. Its owner is
-an OpenZeppelin TimelockController: a new version is proposed in public and can run 30 days later at
-the earliest. This notice applies to every change and has no end date.
+an OpenZeppelin TimelockController: a new version is proposed in public and has to wait before it can
+run. `node timelock/status.mjs` shows how long. This applies to every change and has no end date.
 
 `exchange.rs` also holds an older upgrade path for AWS Nitro (`ex_upgrade_*`). The gateway relays
 none of those commands and the enclave publishes no port, so it cannot be used in this deployment.
@@ -71,7 +71,7 @@ none of those commands and the enclave publishes no port, so it cannot be used i
   owned by a 2 of 3 multisig without a delay, which can allow another operating system image or
   change the service. The timelock protects you from us, not from that multisig.
 - The team, to keep the machine running. If it is off, nobody can withdraw until it is back.
-- That a proposed version is read by someone during its 30 days.
+- That a proposed version is read by someone while it waits.
 
 ## Tests
 
