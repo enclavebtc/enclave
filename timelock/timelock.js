@@ -17,7 +17,7 @@ const SEL = {
   updateDelay: '64d62353', getMinDelay: 'f27a0c92', hasRole: '91d14854',
   scheduleBatch: '8f2a0bb0', executeBatch: 'e38335e5', hashOperationBatch: 'b1c5f427', isOperationDone: '2ab0f529',
   schedule: '01d5062a', execute: '134008d3', hashOperation: '8065657f', isOperation: '31d50750', getTimestamp: 'd45c4435',
-  addComposeHashAtEpoch: '81c0da5a', addComposeHash: 'dfc77223', allowedComposeHashes: '2f6622e5',
+  addComposeHashAtEpoch: '81c0da5a', addComposeHash: 'dfc77223', removeComposeHashAtEpoch: 'c7e35ec4', allowedComposeHashes: '2f6622e5',
   deployAndRegisterApp: '8618169d',
   allowAnyDevice: '3440a16a', setAllowAnyDevice: '7c4beeb8', requireTcbUpToDate: '0aa58c83',
 };
@@ -91,6 +91,8 @@ export function upgradeOp(app, hash, atEpoch = true) {
 }
 const opArgs = (o) => [o.target, o.value, o.data, o.predecessor, o.salt];
 const OP_TYPES = ['address', 'uint256', 'bytes', 'bytes32', 'bytes32'];
+// Takes back the permission of one release; for the owner's wallet, before the hand-over.
+export const removeData = (hash) => { if (!isHash(hash)) throw new Error('not a hash: ' + hash); return calldata('removeComposeHashAtEpoch', ['uint256', 'bytes32'], [0, hash]); };
 export const scheduleData = (o) => calldata('schedule', [...OP_TYPES, 'uint256'], [...opArgs(o), DELAY]);
 export const executeData = (o) => calldata('execute', OP_TYPES, opArgs(o));
 
@@ -122,6 +124,9 @@ export async function hasAtEpoch(p, app, tl) {
 }
 
 export async function sendAndWait(p, tx, onHash = () => {}) {
+  tx = {value: '0x0', ...tx};
+  // wallets sometimes fail to estimate a contract creation: ask the node and send the limit along
+  if (!tx.gas) tx.gas = '0x' + (BigInt(await rpc(p, 'eth_estimateGas', [tx])) * 5n / 4n).toString(16);
   const hash = await rpc(p, 'eth_sendTransaction', [tx]);
   onHash(hash);
   for (let i = 0; i < 900; i++) {

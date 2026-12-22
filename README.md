@@ -30,21 +30,30 @@ App and links: https://enclavebtc.fun
 | `src/bin/ex_app.rs`, `web/app/` | untrusted gateway and the web app |
 | `web/verify.html` | the verification page, no libraries |
 | `phala/` | reproducible image build and the deployed compose file |
-| `timelock/` | the contract that delays code changes, and its tests |
+| `timelock/` | the contract that delays code changes, its tests, and a checker |
+| `release/` | the fingerprints and the compose file of the running release |
 | `vendor/rgb-lib/` | rgb-lib with one addition, marked `[Enclave patch]` |
 
 ## Check the running enclave
 
-1. Open `/verify.html` on the app, or a copy of `web/verify.html` from this repository on your own
-   disk, and ask for a proof. Your browser checks Intel's signature itself.
-2. Compare the compose hash and the app id with the values in `release/`.
-3. Rebuild the image from this source and compare its digest with the one in the compose file:
+Release **13** runs now. Its fingerprints, compose file and contract addresses are in
+[`release/`](release/README.md).
+
+1. **The machine.** Open `/verify.html` on the app, or `web/verify.html` from this repository on your
+   own disk, and ask for a proof. Your browser checks Intel's signature itself. Fill in the values from
+   `release/13/values.json`.
+2. **The lock.** `node timelock/status.mjs` reads from Ethereum who owns the app contract, how long a
+   change waits, every release it ever allowed and every change that is waiting. Pass the address of
+   your own Ethereum node to use that instead of a public one.
+3. **The source.** Rebuild the image and compare it with the one the enclave runs. On an x86_64
+   machine with Docker it takes about 15 minutes:
 
    ```
-   BITCOIN_NETWORK=mainnet RELEASE=<n> phala/build-image.sh
+   BITCOIN_NETWORK=mainnet RELEASE=13 phala/build-image.sh enclave-tdx:mainnet-r13
+   release/compare.sh 13
    ```
 
-4. On Ethereum, read the app contract: its owner, and every compose hash it ever allowed.
+   The `verify` workflow in this repository does the same on GitHub's machines.
 
 ## Changing the code
 
@@ -74,3 +83,8 @@ LIVE_ESPLORA=https://mempool.space/api target/release/chain_rules # the same aga
 
 `ex_test`, `ex_ha` and `ex_upgrade` run the exchange end to end on a local regtest node.
 Timelock: `cd timelock && forge build && anvil --port 8546 & node test.mjs`.
+
+## License
+
+See `LICENSE`. In short: read it, build it, test it, check the running enclave with it. Offering the
+same service to others with it needs permission. Third-party parts keep their own licenses.

@@ -1,0 +1,33 @@
+# Rebuilds the running release from this source and compares it with the image the enclave runs.
+# Pushes nothing. Run it by hand, or run the same commands on your own machine.
+name: verify
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: release number in release/
+        required: true
+        default: "13"
+permissions:
+  contents: read
+  packages: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: compose hash and image digest agree with release/
+        run: |
+          cd release/${{ inputs.release }}
+          test "$(sha256sum app-compose.json | cut -d' ' -f1)" = "$(jq -r .compose_hash values.json)"
+          jq -j .docker_compose_file app-compose.json | cmp - docker-compose.yml
+          test "$(grep -c "image: $(jq -r .image values.json)\$" docker-compose.yml)" = 3
+      - name: rebuild from source
+        run: BITCOIN_NETWORK=mainnet RELEASE=${{ inputs.release }} phala/build-image.sh enclave-tdx:mainnet-r${{ inputs.release }}
+      - name: same image as the one that runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          release/compare.sh ${{ inputs.release }} | tee -a "$GITHUB_STEP_SUMMARY"

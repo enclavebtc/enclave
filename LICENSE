@@ -1,0 +1,23 @@
+Enclave Source License
+
+Copyright (c) 2026 Enclave (github.com/enclavebtc)
+
+The source is published so that anyone can check what the running enclave does.
+
+1. You may read, copy, build, run and modify this software to study it, test it, audit it, check it
+   against a running Enclave deployment, or report and discuss problems in it.
+2. You may share copies and changes for those purposes, as long as this license stays with them.
+3. You may not use this software, or work derived from it, to offer a product or service to others
+   that does what Enclave does, unless you have written permission from the copyright holder.
+4. No right is given to use the Enclave name or logo.
+5. If you break these terms, your rights under this license end.
+
+Third-party parts keep their own licenses, which come first for those parts:
+
+- vendor/rgb-lib: MIT
+- web/app/vendor/lightweight-charts: Apache License 2.0
+- timelock/src and timelock/bytecode.js (OpenZeppelin Contracts): MIT
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. TO THE EXTENT THE
+LAW ALLOWS, THE COPYRIGHT HOLDER IS NOT LIABLE FOR ANY CLAIM, DAMAGE OR LOSS THAT COMES FROM THE
+SOFTWARE OR ITS USE.
