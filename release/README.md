@@ -44,6 +44,15 @@ system version, while the code stays the same.
 
 `node timelock/status.mjs` reads all of this from Ethereum and lists every waiting change.
 
+## Proposed release 14 (wind-down)
+
+Release 14 adds `ex_wind_down` (pays out only sats no account can claim) and `ex_sweep_all` (a
+platform-key full sweep for a closed deployment where every account has the same owner). Source
+commit `a7aa7ab0efb7f28386592dce6fe0948de276b51d`, image
+`ghcr.io/enclavebtc/enclave-tdx@sha256:9b290ec8686995f9679fb7f2760900f636ee4551007842234f78ba7b846ce796`,
+compose hash `1dabe92c814522c6167afef98e736e88a18712fa125e4f5145228a3375bc2da7` (the sha256 of
+`14/app-compose.json`). Release 13 stays active until the release 14 timelock is executed.
+
 ## Every release the contract ever allowed
 
 Releases 10 to 12 ran on 2026-12-22, before the timelock was installed. Their permission was taken
