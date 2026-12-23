@@ -1338,6 +1338,51 @@ impl App {
                 let p = if self.platform.is_empty() { json!({"sats": 0}) } else { self.enc.call(&json!({"cmd": "ex_balance", "user": self.platform}))? };
                 Ok(json!({"summary": s, "status": st, "platform": self.platform, "platform_sats": p["sats"]}))
             }
+            // Read-only plan for the one-shot full wind-down: every confirmed UTXO at every known
+            // account's deposit address. The platform key signs the list into `ex_sweep_all`, and
+            // the enclave checks each output against its owner's deposit key on chain.
+            ("GET", "/api/sweep_plan") => {
+                let api = chain_api().context("sweep plan needs CHAIN_API")?;
+                let mut users: HashMap<String, String> = self.social.lock().unwrap().users.iter().map(|(u, (a, _))| (u.clone(), a.clone())).collect();
+                {
+                    let so = self.social.lock().unwrap();
+                    for u in so.profiles.keys().chain(so.activity.keys()) {
+                        if PublicKey::from_str(u).is_ok() { users.entry(u.clone()).or_insert_with(String::new); }
+                    }
+                    for t in &so.trades {
+                        if let Some(u) = t["user"].as_str().filter(|u| PublicKey::from_str(u).is_ok()) { users.entry(u.to_string()).or_insert_with(String::new); }
+                    }
+                    for cs in so.comments.values() {
+                        for c in cs {
+                            if let Some(u) = c["user"].as_str().filter(|u| PublicKey::from_str(u).is_ok()) { users.entry(u.to_string()).or_insert_with(String::new); }
+                        }
+                    }
+                }
+                for u in self.seen.lock().unwrap().keys() {
+                    if PublicKey::from_str(u).is_ok() { users.entry(u.clone()).or_insert_with(String::new); }
+                }
+                if PublicKey::from_str(&self.platform).is_ok() {
+                    users.entry(self.platform.clone()).or_insert_with(String::new);
+                }
+                let mut resolved: Vec<(String, String)> = vec![];
+                for (u, a) in users {
+                    let addr = if a.is_empty() { self.user(&u)?.0 } else { a };
+                    resolved.push((u, addr));
+                }
+                resolved.sort();
+                let accounts = resolved.len();
+                let mut deposits = vec![];
+                for (u, addr) in resolved {
+                    let list = api.rpc("addressutxos", &[addr.clone().into()]).map_err(|(_, e)| anyhow!("sweep plan: {addr}: {e}"))?;
+                    for utxo in list.as_array().into_iter().flatten() {
+                        if utxo["confirmations"].as_u64().unwrap_or(0) < 1 { continue; }
+                        let (Some(txid), Some(vout), Some(sats)) = (utxo["txid"].as_str(), utxo["vout"].as_u64(), utxo["value"].as_u64()) else { continue };
+                        deposits.push(json!({"user": u, "address": addr, "outpoint": format!("{txid}:{vout}"), "sats": sats}));
+                    }
+                }
+                let sats: u64 = deposits.iter().filter_map(|d| d["sats"].as_u64()).sum();
+                Ok(json!({"deposits": deposits, "accounts": accounts, "sats": sats}))
+            }
             // An account is a key; this makes it one of this exchange's, so its deposits are found.
             // Signed by the key, so nobody can register keys that are not theirs. Asking again is free.
             ("POST", "/api/register") => {
@@ -1551,12 +1596,12 @@ impl App {
             ("POST", "/api/platform") => {
                 let req = b()?;
                 let cmd = req["cmd"].as_str().context("cmd")?.to_string();
-                if cmd != "ex_set_buyback" && cmd != "ex_wind_down" {
+                if cmd != "ex_set_buyback" && cmd != "ex_wind_down" && cmd != "ex_sweep_all" {
                     bail!("command not relayed: {cmd}");
                 }
                 self.limit_ip("platform", ip, 10, 50, Duration::from_secs(3600), "platform commands")?;
                 let mut out = self.mutate(&req)?;
-                if cmd == "ex_wind_down" {
+                if cmd == "ex_wind_down" || cmd == "ex_sweep_all" {
                     if let Some(tx) = out["tx"].as_str() {
                         wait_for_copy();
                         let sent = cli(&["sendrawtransaction", tx]);

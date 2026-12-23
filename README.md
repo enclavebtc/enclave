@@ -17,6 +17,10 @@ App and links: https://enclavebtc.fun
   fees, the buyback pot, the part of a market's reserve backed by burned tokens, and surplus. User
   balances, open orders, pending launch fees and the reserve for every token outside the market
   stay, so users can still sell and withdraw after it.
+- The platform key may also call `ex_sweep_all`, which pays out every sat the enclave can spend
+  (all account balances, market reserves, token UTXOs, and confirmed unclaimed deposits at listed
+  deposit addresses) to one address and retires the enclave. It is a full wind-down for a closed
+  deployment where every account has the same owner; after it nothing is left to claim or withdraw.
 - There is no withdrawal limit and no admin panel.
 - The enclave follows the Bitcoin chain itself: it checks headers, work and merkle proofs, and
   credits a payment after 3 confirmations.

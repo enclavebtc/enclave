@@ -898,6 +898,32 @@ fn main() -> Result<()> {
         println!("   {name} sells {tokens} tokens and withdraws {} sats", have - 1_000);
     }
 
+    println!("== 8b. full sweep: everything left, including an unclaimed deposit, goes out and the enclave retires");
+    let late2 = bob.deposit_btc(&e, 12_345)?;
+    mine(1)?;
+    let before = e.raw(&json!({"cmd": "ex_summary"}))?;
+    let held_before = before["sats_held"].as_u64().unwrap();
+    must_refuse("Bob asks for the full sweep", bob.send(&e, json!({"cmd": "ex_sweep_all", "script": ds, "fee_rate": 2})), "not signed by the upgrade key")?;
+    let deposits = json!([{"user": bob.pk(), "outpoint": late2.to_string()}]);
+    let w2 = dev.send(&e, json!({"cmd": "ex_sweep_all", "script": ds, "fee_rate": 2, "deposits": deposits}))?;
+    let wt2: Transaction = deserialize(&hex_decode(w2["tx"].as_str().unwrap())?)?;
+    if hex_encode(wt2.output[0].script_pubkey.as_bytes()) != ds || Some(wt2.output[0].value.to_sat()) != w2["sats"].as_u64() {
+        bail!("the full sweep does not pay what it says: {w2}");
+    }
+    if w2["sats"].as_u64().unwrap() + w2["fee"].as_u64().unwrap() != held_before + 12_345 {
+        bail!("the full sweep did not take everything: paid {} + fee {} vs held {} + deposit 12345", w2["sats"], w2["fee"], held_before);
+    }
+    broadcast_hex(w2["tx"].as_str().unwrap())?;
+    mine(1)?;
+    let after = e.raw(&json!({"cmd": "ex_summary"}))?;
+    let st = e.raw(&json!({"cmd": "ex_status"}))?;
+    println!("   paid out {} sats (fee {}), inputs {} incl. deposit {}; left held {} owed {} tokens {}; retired {}",
+        w2["sats"], w2["fee"], w2["inputs"], w2["deposits"], after["sats_held"], after["sats_owed"], after["tokens"], st["retired"]);
+    if after["sats_held"].as_u64() != Some(0) || after["sats_owed"].as_u64() != Some(0) || !after["tokens"].as_array().unwrap().is_empty() || st["retired"].as_bool() != Some(true) {
+        bail!("the full sweep left something behind: {after} {st}");
+    }
+    must_refuse("another command after the full sweep", dev.send(&e, json!({"cmd": "ex_sweep_all", "script": ds, "fee_rate": 2})), "handed over to new code")?;
+
     println!("== 9. a host that hides new blocks: the enclave stops crediting and trading");
     // on mainnet a tip older than 3 hours stops it; here 5 seconds, on a second enclave
     let s = Enc::start_with(&chain_addr, "enclave-stale", &[("REGTEST_MAX_TIP_AGE", "5")])?;

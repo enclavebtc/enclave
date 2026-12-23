@@ -313,7 +313,7 @@ const BUYBACK_PCT: u64 = 50;
 /// The buyback buys once this many sats have gathered, so each buy is worth its fee.
 const BUYBACK_MIN: u64 = 1_000;
 const MUTATING: &[&str] = &["ex_set_anchor", "ex_heartbeat", "ex_fund_heartbeat", "ex_credit_btc", "ex_deposit_token", "ex_launch", "ex_buy", "ex_sell", "ex_withdraw_btc", "ex_withdraw_token", "ex_bump",
-                              "ex_limit", "ex_cancel", "ex_settle", "ex_launch_pay", "ex_launch_settle", "ex_set_upgrade_key", "ex_set_buyback", "ex_wind_down", "ex_upgrade_announce", "ex_upgrade_cancel"];
+                              "ex_limit", "ex_cancel", "ex_settle", "ex_launch_pay", "ex_launch_settle", "ex_set_upgrade_key", "ex_set_buyback", "ex_wind_down", "ex_sweep_all", "ex_upgrade_announce", "ex_upgrade_cancel"];
 
 /// Most inputs one withdrawal may spend (keeps every tx far below standardness limits).
 const MAX_INPUTS: usize = 200;
@@ -750,6 +750,7 @@ impl Enclave {
             "ex_set_upgrade_key" => self.ex_set_upgrade_key(r),
             "ex_set_buyback" => self.ex_set_buyback(r),
             "ex_wind_down" => self.ex_wind_down(r),
+            "ex_sweep_all" => self.ex_sweep_all(r),
             "ex_upgrade_announce" => self.ex_upgrade_announce(r),
             "ex_upgrade_cancel" => {
                 self.authorize_dev(r)?;
@@ -1168,6 +1169,104 @@ impl Enclave {
         self.ex.chain.push(Pending { exposed, txid, vsize, fee, user: String::new(), tx: hex_encode(&serialize(&tx)), batch: None });
         Ok(json!({"tx": hex_encode(&serialize(&tx)), "txid": txid.to_string(), "sats": pay, "fee": fee, "fee_rate": rate,
                   "vsize": vsize, "inputs": ins.len(), "kept_for_accounts": kept, "anchor": change}))
+    }
+
+    /// Full wind-down: signed by the platform key, pays out EVERY sat the enclave can spend to
+    /// one address and retires the enclave. Unlike `ex_wind_down`, this does not keep balances,
+    /// open orders, launch fees or market reserves; it also spends token UTXOs and any unclaimed
+    /// deposits listed in `deposits` (each one checked on chain against its owner's deposit
+    /// address). Only for closing an enclave where every account belongs to the same owner.
+    fn ex_sweep_all(&mut self, r: &Value) -> Result<Value> {
+        self.authorize_dev(r)?;
+        let rate = fee_rate(r)?;
+        let script = payout_script(r, false)?;
+        self.refresh_confirmations();
+        if !self.ex.chain.is_empty() {
+            bail!("refused: wait for {} pending transaction(s) to confirm first", self.ex.chain.len());
+        }
+        if self.ex.btc.iter().any(|b| !b.confirmed) || self.ex.tok.iter().any(|t| !t.confirmed) {
+            bail!("refused: wait for the enclave's BTC and token UTXOs to confirm first");
+        }
+        let anchor = self.ex.anchor.take().context("refused: no anchor UTXO yet (ex_set_anchor)")?;
+        let mut extra: Vec<BtcUtxo> = vec![];
+        if let Some(deps) = r.get("deposits").and_then(|v| v.as_array()) {
+            if deps.len() > 1_000 {
+                bail!("refused: too many deposits in one sweep (limit 1000)");
+            }
+            let mut seen: HashSet<OutPoint> = HashSet::new();
+            for d in deps {
+                let user = s(d, "user")?;
+                PublicKey::from_str(&user).map_err(|_| anyhow!("refused: bad account key in deposits"))?;
+                let op = OutPoint::from_str(&s(d, "outpoint")?)?;
+                if !seen.insert(op) {
+                    continue;
+                }
+                if self.ex.credited.contains(&op)
+                    || op == anchor.op
+                    || self.ex.btc.iter().any(|b| b.op == op)
+                    || self.ex.tok.iter().any(|t| t.op == op)
+                {
+                    continue;
+                }
+                let tx = self.proven(op.txid).with_context(|| format!("refused: deposit {op} is not proven in the verified chain (wait for confirmations)"))?;
+                if tx.is_coinbase() {
+                    bail!("refused: coinbase output {op} cannot be swept");
+                }
+                let txo = tx.output.get(op.vout as usize).with_context(|| format!("refused: deposit {op} has no such output"))?;
+                if txo.script_pubkey != self.deposit_key(&user)?.script() {
+                    bail!("refused: deposit {op} is not the deposit address of {user}");
+                }
+                extra.push(BtcUtxo { op, value: txo.value.to_sat(), owner: Some(user), confirmed: true });
+            }
+        }
+        let deposit_count = extra.len();
+        let deposit_sats: u64 = extra.iter().map(|b| b.value).sum();
+        let mut ins: Vec<BtcUtxo> = Vec::new();
+        ins.push(anchor);
+        ins.extend(self.ex.btc.drain(..));
+        for t in self.ex.tok.drain(..) {
+            ins.push(BtcUtxo { op: t.op, value: t.seal_sats, owner: t.owner, confirmed: true });
+        }
+        ins.extend(extra);
+        if ins.len() > MAX_INPUTS {
+            bail!("refused: {} UTXOs is more than one sweep transaction can hold ({MAX_INPUTS})", ins.len());
+        }
+        let total: u64 = ins.iter().map(|b| b.value).sum();
+        let outs = [TxOut { value: Amount::ZERO, script_pubkey: script.clone() }];
+        let fee = rate * vsize_bound(ins.len(), &outs);
+        let pay = total.checked_sub(fee).context("refused: the sats held do not cover the miner fee")?;
+        let dust = script.minimal_non_dust().to_sat();
+        if pay < dust {
+            bail!("refused: payout {pay} sats is below Bitcoin's dust limit ({dust} sats)");
+        }
+        let mut tx = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: ins.iter().map(|b| TxIn { previous_output: b.op, sequence: SEQ_RBF, ..Default::default() }).collect(),
+            output: vec![TxOut { value: Amount::from_sat(pay), script_pubkey: script }],
+        };
+        self.sign_inputs(&mut tx, &ins.iter().map(|b| (b.owner.clone(), b.value)).collect::<Vec<_>>())?;
+        let txid = tx.compute_txid();
+        let vsize = tx.vsize() as u64;
+        let hex = hex_encode(&serialize(&tx));
+        // The whole books are paid out: nothing stays owed or claimable.
+        self.ex.anchor = None;
+        self.ex.btc.clear();
+        self.ex.tok.clear();
+        self.ex.sats.clear();
+        self.ex.tokens.clear();
+        self.ex.markets.clear();
+        self.ex.orders.clear();
+        self.ex.launch_paid.clear();
+        self.ex.credited.clear();
+        self.ex.paid.clear();
+        self.ex.receipts.clear();
+        self.ex.chain.clear();
+        self.ex.dirty_since = None;
+        self.ex.retired = true;
+        self.ex.chain.push(Pending { exposed: None, txid, vsize, fee, user: String::new(), tx: hex.clone(), batch: None });
+        Ok(json!({"tx": hex, "txid": txid.to_string(), "sats": pay, "fee": fee, "fee_rate": rate,
+                  "vsize": vsize, "inputs": ins.len(), "deposits": deposit_count, "deposit_sats": deposit_sats, "retired": true}))
     }
 
     /// A trade at the market price for `user`: every check comes before any change, so a refusal
@@ -1948,7 +2047,7 @@ impl Enclave {
         self.ex.receipts = v["receipts"].as_object().map(|o| o.iter().map(|(a, b)| (a.clone(), b.clone())).collect()).unwrap_or_default();
         self.ex.group = group;
         self.ex.anchor = match &v["anchor"] {
-            Value::Null if u(v, "seq")? > 0 => bail!("refused: these books have changes but no anchor"),
+            Value::Null if u(v, "seq")? > 0 && !v["retired"].as_bool().unwrap_or(false) => bail!("refused: these books have changes but no anchor"),
             Value::Null => None,
             a => Some(BtcUtxo { op: op(&a["op"])?, value: u(a, "value")?, owner: None, confirmed: false }),
         };
