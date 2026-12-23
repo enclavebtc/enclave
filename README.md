@@ -13,6 +13,10 @@ App and links: https://enclavebtc.fun
   commands cannot forge, edit or replay one.
 - There is no command to withdraw another user's balance or a market's liquidity. The full list is
   in the `match` on `cmd` in `src/pool/enclave/exchange.rs`.
+- The platform key may call `ex_wind_down`, which pays out only sats no account can claim: platform
+  fees, the buyback pot, the part of a market's reserve backed by burned tokens, and surplus. User
+  balances, open orders, pending launch fees and the reserve for every token outside the market
+  stay, so users can still sell and withdraw after it.
 - There is no withdrawal limit and no admin panel.
 - The enclave follows the Bitcoin chain itself: it checks headers, work and merkle proofs, and
   credits a payment after 3 confirmations.

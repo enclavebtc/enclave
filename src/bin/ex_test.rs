@@ -859,6 +859,45 @@ fn main() -> Result<()> {
     println!("   {} enclave UTXOs all unspent on chain, {on_chain} sats == books {}: {}", s["utxos"].as_array().unwrap().len(), s["sats_held"], on_chain == s["sats_held"].as_u64().unwrap());
     println!("   balances now: Bob {:?}, Carol {:?}", bob.balance(&e, &cid_s)?, carol.balance(&e, &cid_s)?);
 
+    println!("== 8. wind-down: only what no account can claim leaves, everyone else is still served");
+    // Carol paid in before it and claims only afterwards; her tokens from step 5 sit in her own wallet
+    let late = carol.deposit_btc(&e, 50_000)?;
+    mine(1)?;
+    let info = |e: &Enc| -> Result<Value> { e.raw(&json!({"cmd": "ex_markets"})).map(|m| m[0].clone()) };
+    let (bob0, carol0, m0) = (bob.balance(&e, &cid_s)?, carol.balance(&e, &cid_s)?, info(&e)?);
+    let sum0 = e.raw(&json!({"cmd": "ex_summary"}))?;
+    let ds = hex_encode(Key::fixed(0x77).script().as_bytes());
+    must_refuse("Bob asks for the wind-down", bob.send(&e, json!({"cmd": "ex_wind_down", "script": ds, "fee_rate": 2})), "not signed by the upgrade key")?;
+    let w = dev.send(&e, json!({"cmd": "ex_wind_down", "script": ds, "fee_rate": 2}))?;
+    let wtx: Transaction = deserialize(&hex_decode(w["tx"].as_str().unwrap())?)?;
+    if hex_encode(wtx.output[0].script_pubkey.as_bytes()) != ds || Some(wtx.output[0].value.to_sat()) != w["sats"].as_u64() {
+        bail!("the wind-down does not pay what it says: {w}");
+    }
+    broadcast_hex(w["tx"].as_str().unwrap())?;
+    mine(1)?;
+    let (m1, sum1) = (info(&e)?, e.raw(&json!({"cmd": "ex_summary"}))?);
+    println!("   paid out {} sats, kept {} for accounts; owed {} -> {}, market reserve {} -> {}", w["sats"], w["kept_for_accounts"], sum0["sats_owed"], sum1["sats_owed"], m0["real_sats"], m1["real_sats"]);
+    if (bob.balance(&e, &cid_s)?, carol.balance(&e, &cid_s)?) != (bob0, carol0) {
+        bail!("the wind-down changed a user's balance");
+    }
+    if m0["price_sats_per_million"] != m1["price_sats_per_million"] || m0["tokens"] != m1["tokens"] {
+        bail!("the wind-down moved the price: {m0} -> {m1}");
+    }
+    must_refuse("the platform asks again at once", dev.send(&e, json!({"cmd": "ex_wind_down", "script": ds, "fee_rate": 2})), "refused")?;
+    carol.send(&e, json!({"cmd": "ex_credit_btc", "outpoint": late.to_string()}))?;
+    println!("   Carol claims a deposit from before the wind-down: {:?}", carol.balance(&e, &cid_s)?);
+    for (name, u) in [("Bob", &mut bob), ("Carol", &mut carol)] {
+        let (_, tokens) = u.balance(&e, &cid_s)?;
+        if tokens > 0 {
+            u.send(&e, json!({"cmd": "ex_sell", "contract": cid_s, "tokens": tokens}))?;
+        }
+        let have = u.balance(&e, &cid_s)?.0;
+        let x = u.send(&e, json!({"cmd": "ex_withdraw_btc", "sats": have - 1_000, "fee_rate": 1, "script": bs}))?;
+        broadcast_hex(x["tx"].as_str().unwrap())?;
+        mine(1)?;
+        println!("   {name} sells {tokens} tokens and withdraws {} sats", have - 1_000);
+    }
+
     println!("== 9. a host that hides new blocks: the enclave stops crediting and trading");
     // on mainnet a tip older than 3 hours stops it; here 5 seconds, on a second enclave
     let s = Enc::start_with(&chain_addr, "enclave-stale", &[("REGTEST_MAX_TIP_AGE", "5")])?;

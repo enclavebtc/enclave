@@ -1551,11 +1551,21 @@ impl App {
             ("POST", "/api/platform") => {
                 let req = b()?;
                 let cmd = req["cmd"].as_str().context("cmd")?.to_string();
-                if cmd != "ex_set_buyback" {
+                if cmd != "ex_set_buyback" && cmd != "ex_wind_down" {
                     bail!("command not relayed: {cmd}");
                 }
                 self.limit_ip("platform", ip, 10, 50, Duration::from_secs(3600), "platform commands")?;
-                let out = self.mutate(&req)?;
+                let mut out = self.mutate(&req)?;
+                if cmd == "ex_wind_down" {
+                    if let Some(tx) = out["tx"].as_str() {
+                        wait_for_copy();
+                        let sent = cli(&["sendrawtransaction", tx]);
+                        out["broadcast"] = sent.is_ok().into();
+                        if let Err(e) = sent {
+                            out["warning"] = format!("signed but not yet accepted by the network: {e}").into();
+                        }
+                    }
+                }
                 self.touch();
                 Ok(out)
             }

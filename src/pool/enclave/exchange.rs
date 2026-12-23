@@ -313,7 +313,7 @@ const BUYBACK_PCT: u64 = 50;
 /// The buyback buys once this many sats have gathered, so each buy is worth its fee.
 const BUYBACK_MIN: u64 = 1_000;
 const MUTATING: &[&str] = &["ex_set_anchor", "ex_heartbeat", "ex_fund_heartbeat", "ex_credit_btc", "ex_deposit_token", "ex_launch", "ex_buy", "ex_sell", "ex_withdraw_btc", "ex_withdraw_token", "ex_bump",
-                              "ex_limit", "ex_cancel", "ex_settle", "ex_launch_pay", "ex_launch_settle", "ex_set_upgrade_key", "ex_set_buyback", "ex_upgrade_announce", "ex_upgrade_cancel"];
+                              "ex_limit", "ex_cancel", "ex_settle", "ex_launch_pay", "ex_launch_settle", "ex_set_upgrade_key", "ex_set_buyback", "ex_wind_down", "ex_upgrade_announce", "ex_upgrade_cancel"];
 
 /// Most inputs one withdrawal may spend (keeps every tx far below standardness limits).
 const MAX_INPUTS: usize = 200;
@@ -749,6 +749,7 @@ impl Enclave {
             }
             "ex_set_upgrade_key" => self.ex_set_upgrade_key(r),
             "ex_set_buyback" => self.ex_set_buyback(r),
+            "ex_wind_down" => self.ex_wind_down(r),
             "ex_upgrade_announce" => self.ex_upgrade_announce(r),
             "ex_upgrade_cancel" => {
                 self.authorize_dev(r)?;
@@ -1123,6 +1124,50 @@ impl Enclave {
         }
         self.ex.buyback = Some(cid);
         Ok(json!({"buyback": cid.to_string()}))
+    }
+
+    /// Pays out what no account has a claim to: the platform account, the sats waiting for the
+    /// buyback, the part of each market's reserve that only burned tokens could have claimed, and
+    /// the surplus. Everything owed stays here: balances, open orders, launch fees, and the sats
+    /// every token outside the market can be sold for, also when it sits in an outside RGB wallet.
+    /// The enclave keeps running, so a deposit nobody claimed yet can still be claimed and
+    /// withdrawn, and this can be asked again later for what has come free since.
+    fn ex_wind_down(&mut self, r: &Value) -> Result<Value> {
+        self.authorize_dev(r)?;
+        let rate = fee_rate(r)?;
+        let script = payout_script(r, false)?;
+        self.refresh_confirmations();
+        let kept = self.ex.release_unowed()?;
+        let anchor = self.ex.anchor.take().context("refused: no anchor UTXO yet (ex_set_anchor)")?;
+        let held = anchor.value + self.ex.btc.iter().map(|b| b.value).sum::<u64>();
+        self.ex.btc.sort_by(|a, b| b.value.cmp(&a.value));
+        let n = self.ex.btc.len().min(MAX_INPUTS - 1);
+        let ins: Vec<BtcUtxo> = std::iter::once(anchor).chain(self.ex.btc.drain(..n)).collect();
+        let total: u64 = ins.iter().map(|b| b.value).sum();
+        let main = self.key_of(&None)?;
+        let outs = [TxOut { value: Amount::ZERO, script_pubkey: script.clone() }, TxOut { value: Amount::ZERO, script_pubkey: main.script() }];
+        let fee = rate * vsize_bound(ins.len(), &outs);
+        // `held` counts plain BTC only, not the sats that token outputs sit on
+        let pay = wind_down_pay(held, kept, total, fee)?;
+        let dust = script.minimal_non_dust().to_sat();
+        if pay < dust {
+            bail!("refused: only {pay} sats are free, below Bitcoin's dust limit ({dust} sats)");
+        }
+        let change = total - fee - pay;
+        let mut tx = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: ins.iter().map(|b| TxIn { previous_output: b.op, sequence: SEQ_RBF, ..Default::default() }).collect(),
+            output: vec![TxOut { value: Amount::from_sat(pay), script_pubkey: script }, TxOut { value: Amount::from_sat(change), script_pubkey: main.script() }],
+        };
+        self.sign_inputs(&mut tx, &ins.iter().map(|b| (b.owner.clone(), b.value)).collect::<Vec<_>>())?;
+        let txid = tx.compute_txid();
+        let vsize = tx.vsize() as u64;
+        self.ex.anchor = Some(BtcUtxo { op: OutPoint::new(txid, 1), value: change, owner: None, confirmed: false });
+        let exposed = self.ex.dirty_since.take();
+        self.ex.chain.push(Pending { exposed, txid, vsize, fee, user: String::new(), tx: hex_encode(&serialize(&tx)), batch: None });
+        Ok(json!({"tx": hex_encode(&serialize(&tx)), "txid": txid.to_string(), "sats": pay, "fee": fee, "fee_rate": rate,
+                  "vsize": vsize, "inputs": ins.len(), "kept_for_accounts": kept, "anchor": change}))
     }
 
     /// A trade at the market price for `user`: every check comes before any change, so a refusal
@@ -2696,5 +2741,152 @@ impl Enclave {
             .collect();
         Ok(json!({"sats_held": held_sats, "sats_owed": owed_sats, "surplus_sats": held_sats - owed_sats, "tokens": per,
                   "users": self.ex.sats.len(), "utxos": utxos, "pending_withdrawals": self.ex.chain.iter().filter(|p| !self.mined(p.txid)).count()}))
+    }
+}
+
+/// What a wind-down pays: the plain BTC held, less what is owed, the miner fee and the smallest
+/// anchor, and never more than the inputs it spends can cover.
+fn wind_down_pay(held: u64, kept: u64, total: u64, fee: u64) -> Result<u64> {
+    let free = held.checked_sub(kept).and_then(|f| f.checked_sub(fee + ANCHOR_MIN))
+        .with_context(|| format!("refused: nothing is free: {held} sats held, {kept} owed to accounts, {fee} miner fee"))?;
+    Ok(free.min(total.saturating_sub(fee + ANCHOR_MIN)))
+}
+
+impl Ledger {
+    /// For `ex_wind_down`: strikes from the books what no account can claim and returns the sats
+    /// that are still owed. (On an error the caller's state goes back to what it was.)
+    fn release_unowed(&mut self) -> Result<u64> {
+        if !self.chain.is_empty() {
+            bail!("refused: wait for {} pending transaction(s) to confirm first", self.chain.len());
+        }
+        if self.btc.iter().any(|b| !b.confirmed) {
+            bail!("refused: wait for the enclave's BTC to confirm first");
+        }
+        self.sats.remove(BURN);
+        if let Some(p) = self.upgrade_key.map(|k| k.to_string()) {
+            self.sats.remove(&p);
+        }
+        let mut outside = 0;
+        for (cid, m) in self.markets.iter_mut() {
+            let burned = self.tokens.get(&(BURN.to_string(), *cid)).copied().unwrap_or(0);
+            // every token not in the market and not burned: balances, orders, and outside wallets
+            let out = LAUNCH_SUPPLY.checked_sub(m.tokens).and_then(|n| n.checked_sub(burned)).context("refused: token count is off")?;
+            // Selling all of them, in any order, takes at most this. The rest becomes virtual, so
+            // the price and what each holder gets for a sale stay exactly as they were.
+            let owed = quote_sell(m, out).0.min(m.real);
+            m.virt += m.real - owed;
+            m.real = owed;
+            outside += out;
+        }
+        // the heartbeat fund keeps trading alive for whoever still has something here
+        if outside == 0 && self.orders.is_empty() && self.launch_paid.is_empty() && self.sats.iter().all(|(u, n)| u == FUND || *n == 0) {
+            self.sats.remove(FUND);
+        }
+        Ok(self.sats.values().sum::<u64>() + self.markets.values().map(|m| m.real).sum::<u64>()
+            + self.orders.values().filter(|o| o.buy).map(|o| o.amount).sum::<u64>() + self.launch_paid.values().sum::<u64>())
+    }
+}
+
+#[cfg(test)]
+mod wind_down_tests {
+    use super::*;
+
+    const USER: &str = "02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    fn cid() -> ContractId {
+        ContractId::from_str("rgb:XMU1mGtw-qQlbehu-pYqb~G4-z6I1R~1-e9A0mrr-p7~xIa8").unwrap()
+    }
+    /// A market after buys of `buys` sats each: (ledger, tokens bought). Half of them get burned.
+    fn traded(buys: &[u64], burn: bool) -> (Ledger, u64) {
+        let mut m = Market { ticker: "T".into(), creator: USER.into(), virt: 4_250_000, real: 0, tokens: LAUNCH_SUPPLY, fees: 0 };
+        let mut got = 0;
+        for pay in buys {
+            let (fee, dy, _) = quote_buy(&m, *pay);
+            m.real += pay - fee;
+            m.tokens -= dy;
+            got += dy;
+        }
+        let mut l = Ledger::default();
+        l.upgrade_key = Some(Key::fixed(7).pk.0);
+        l.sats.insert(Key::fixed(7).pk.to_string(), 12_000);
+        l.sats.insert(BURN.into(), 500);
+        l.sats.insert(FUND.into(), 3_400);
+        if burn {
+            l.tokens.insert((BURN.into(), cid()), got / 2);
+            got -= got / 2;
+        }
+        l.markets.insert(cid(), m);
+        (l, got)
+    }
+
+    #[test]
+    fn everything_is_free_when_nobody_is_owed() {
+        let (mut l, _) = traded(&[], false);
+        l.sats.insert(USER.into(), 0);
+        assert_eq!(l.release_unowed().unwrap(), 0);
+        assert!(l.sats.values().all(|n| *n == 0));
+    }
+
+    #[test]
+    fn balances_orders_and_launch_fees_stay() {
+        let (mut l, _) = traded(&[], false);
+        l.sats.insert(USER.into(), 777);
+        l.orders.insert(1, Order { user: USER.into(), cid: cid(), buy: true, amount: 1_000, cap: 5_000_000, got_sats: 0, got_tokens: 0 });
+        l.launch_paid.insert(USER.into(), 10_000);
+        assert_eq!(l.release_unowed().unwrap(), 777 + 1_000 + 10_000 + 3_400);
+        assert_eq!(l.sats[USER], 777);
+        assert_eq!(l.sats[FUND], 3_400);
+    }
+
+    /// The tokens are in no balance here: they were withdrawn to an outside wallet.
+    #[test]
+    fn tokens_in_outside_wallets_keep_their_price_and_reserve() {
+        for burn in [false, true] {
+            let (mut l, out) = traded(&[100_000, 333_333, 1_000_001, 7], burn);
+            let real = l.markets[&cid()].real;
+            let whole = quote_sell(&l.markets[&cid()], out).0;
+            let part = quote_sell(&l.markets[&cid()], out / 3).0;
+            l.release_unowed().unwrap();
+            let m = l.markets.get_mut(&cid()).unwrap();
+            assert_eq!(quote_sell(m, out).0, whole);
+            assert_eq!(quote_sell(m, out / 3).0, part);
+            // without burned tokens only the sats that rounding left over (under one per buy) are free
+            let freed = real - m.real;
+            assert!(if burn { freed > 100_000 } else { freed <= 4 }, "freed {freed}");
+            // sold in uneven pieces, the reserve still covers every one of them
+            let mut left = out;
+            while left > 0 {
+                let dy = (left / 3 + 1).min(left);
+                let gross = quote_sell(m, dy).0;
+                assert!(gross <= m.real, "reserve short: {gross} > {}", m.real);
+                m.real -= gross;
+                m.tokens += dy;
+                left -= dy;
+            }
+        }
+    }
+
+    #[test]
+    fn asked_twice_it_frees_nothing_more() {
+        let (mut l, _) = traded(&[500_000], true);
+        let first = l.release_unowed().unwrap();
+        let real = l.markets[&cid()].real;
+        assert_eq!(l.release_unowed().unwrap(), first);
+        assert_eq!(l.markets[&cid()].real, real);
+    }
+
+    #[test]
+    fn the_payout_never_touches_what_is_owed() {
+        assert_eq!(wind_down_pay(100_000, 60_000, 100_000, 500).unwrap(), 100_000 - 60_000 - 500 - ANCHOR_MIN);
+        // more UTXOs than one tx may spend: only what its inputs cover
+        assert_eq!(wind_down_pay(100_000, 0, 20_000, 500).unwrap(), 20_000 - 500 - ANCHOR_MIN);
+        assert!(wind_down_pay(60_500, 60_000, 60_500, 500).is_err());
+        assert!(wind_down_pay(50_000, 60_000, 50_000, 500).is_err());
+    }
+
+    #[test]
+    fn waits_for_confirmations() {
+        let mut l = Ledger::default();
+        l.btc.push(BtcUtxo { op: OutPoint::null(), value: 10_000, owner: None, confirmed: false });
+        assert!(l.release_unowed().is_err());
     }
 }
