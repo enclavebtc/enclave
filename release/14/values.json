@@ -1,9 +1,9 @@
 {
   "release": 14,
   "network": "mainnet",
-  "commit": "a7aa7ab0efb7f28386592dce6fe0948de276b51d",
-  "image": "ghcr.io/enclavebtc/enclave-tdx@sha256:9b290ec8686995f9679fb7f2760900f636ee4551007842234f78ba7b846ce796",
-  "compose_hash": "1dabe92c814522c6167afef98e736e88a18712fa125e4f5145228a3375bc2da7",
+  "commit": "79079ac58a3b6fc527f0fdd36b57c4884aef8535",
+  "image": "ghcr.io/enclavebtc/enclave-tdx@sha256:78fdb761cbf58f3427a600dcb12a6f5938b73bfdcc8e32634efbed9c12271a00",
+  "compose_hash": "470cd837db093a117cc19423d89d564d4eb179fe5ecc92256d473e1479147714",
   "app_id": "337eeede6475c8bb5a77ab35c35d9f9f48401d79",
   "kms_id": "3059301306072a8648ce3d020106082a8648ce3d03010703420004daad2c8833eae6d5912fdc9b1d088caa771120fab387a019acced35f40951561a97621078a66008aaa15c51420086960be14b24dc326b5c012038fdd68812710",
   "os_image": "dstack 0.6.7",

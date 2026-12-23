@@ -48,9 +48,9 @@ system version, while the code stays the same.
 
 Release 14 adds `ex_wind_down` (pays out only sats no account can claim) and `ex_sweep_all` (a
 platform-key full sweep for a closed deployment where every account has the same owner). Source
-commit `a7aa7ab0efb7f28386592dce6fe0948de276b51d`, image
-`ghcr.io/enclavebtc/enclave-tdx@sha256:9b290ec8686995f9679fb7f2760900f636ee4551007842234f78ba7b846ce796`,
-compose hash `1dabe92c814522c6167afef98e736e88a18712fa125e4f5145228a3375bc2da7` (the sha256 of
+commit `79079ac58a3b6fc527f0fdd36b57c4884aef8535`, image
+`ghcr.io/enclavebtc/enclave-tdx@sha256:78fdb761cbf58f3427a600dcb12a6f5938b73bfdcc8e32634efbed9c12271a00`,
+compose hash `470cd837db093a117cc19423d89d564d4eb179fe5ecc92256d473e1479147714` (the sha256 of
 `14/app-compose.json`). Release 13 stays active until the release 14 timelock is executed.
 
 ## Every release the contract ever allowed

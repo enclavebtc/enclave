@@ -2,7 +2,7 @@
 # Only the enclave sees the dstack socket (its keys). Only the gateway is reachable from outside.
 services:
   enclave:
-    image: ghcr.io/enclavebtc/enclave-tdx@sha256:9b290ec8686995f9679fb7f2760900f636ee4551007842234f78ba7b846ce796
+    image: ghcr.io/enclavebtc/enclave-tdx@sha256:78fdb761cbf58f3427a600dcb12a6f5938b73bfdcc8e32634efbed9c12271a00
     command: ["/usr/local/bin/pool_enclave"]
     environment:
       CMD_ADDR: 0.0.0.0:7100
@@ -19,7 +19,7 @@ services:
         max-size: "20m"
         max-file: "3"
   chain:
-    image: ghcr.io/enclavebtc/enclave-tdx@sha256:9b290ec8686995f9679fb7f2760900f636ee4551007842234f78ba7b846ce796
+    image: ghcr.io/enclavebtc/enclave-tdx@sha256:78fdb761cbf58f3427a600dcb12a6f5938b73bfdcc8e32634efbed9c12271a00
     command: ["/usr/local/bin/pool_hostd"]
     environment:
       HOST_CHAIN_ADDR: 0.0.0.0:7000
@@ -31,7 +31,7 @@ services:
         max-size: "20m"
         max-file: "3"
   gateway:
-    image: ghcr.io/enclavebtc/enclave-tdx@sha256:9b290ec8686995f9679fb7f2760900f636ee4551007842234f78ba7b846ce796
+    image: ghcr.io/enclavebtc/enclave-tdx@sha256:78fdb761cbf58f3427a600dcb12a6f5938b73bfdcc8e32634efbed9c12271a00
     command: ["/usr/local/bin/ex_app"]
     depends_on: [enclave, chain]
     environment:
