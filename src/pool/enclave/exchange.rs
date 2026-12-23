@@ -658,7 +658,7 @@ impl Enclave {
             // write failed, or it stopped between our answer and its write. The host sees a sealed
             // snapshot after every change anyway, so this gives it nothing new.
             "ex_snapshot" => {
-                if self.ex.anchor.is_none() {
+                if self.ex.anchor.is_none() && !self.ex.retired {
                     bail!("refused: there is no snapshot before the anchor is set");
                 }
                 // with replicas the sealed bytes are what they acknowledge: no second sealing there

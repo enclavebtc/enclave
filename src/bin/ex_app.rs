@@ -344,7 +344,7 @@ fn disk_label(dir: &str) -> Option<(u64, u64)> {
 /// and the enclave is asked for its sealed state again when the disk is behind.
 fn disk_caught_up(cfg: &Cfg, enc: &Enc) -> Result<()> {
     let st = enc.call(&json!({"cmd": "ex_status"}))?;
-    if st["anchor"].is_null() {
+    if st["anchor"].is_null() && st["retired"].as_bool() != Some(true) {
         return Ok(()); // no snapshot exists before the anchor
     }
     let at = (st["epoch"].as_u64().unwrap_or(0), st["seq"].as_u64().unwrap_or(0));
@@ -886,24 +886,26 @@ impl App {
                 }
             }
         }
-        // the heartbeat
-        let (every, late) = (st["heartbeat"][0].as_u64().unwrap_or(6), st["heartbeat"][1].as_u64().unwrap_or(12));
-        if let (Some(tip), Some(e)) = (st["tip"].as_u64(), st["exposed_since"].as_u64()) {
-            let age = tip.saturating_sub(e);
-            if age >= late {
-                p.push(problem("heartbeat", "critical", format!("trading paused: changes from {age} blocks ago are not anchored (heartbeat not getting into blocks)")));
-            } else if age >= every + 3 {
-                p.push(problem("heartbeat", "warning", format!("heartbeat late: oldest unanchored change is {age} blocks old, trading stops at {late}")));
+        // the heartbeat (a retired enclave has no anchor to spend and nothing to heartbeat)
+        if st["retired"].as_bool() != Some(true) {
+            let (every, late) = (st["heartbeat"][0].as_u64().unwrap_or(6), st["heartbeat"][1].as_u64().unwrap_or(12));
+            if let (Some(tip), Some(e)) = (st["tip"].as_u64(), st["exposed_since"].as_u64()) {
+                let age = tip.saturating_sub(e);
+                if age >= late {
+                    p.push(problem("heartbeat", "critical", format!("trading paused: changes from {age} blocks ago are not anchored (heartbeat not getting into blocks)")));
+                } else if age >= every + 3 {
+                    p.push(problem("heartbeat", "warning", format!("heartbeat late: oldest unanchored change is {age} blocks old, trading stops at {late}")));
+                }
             }
-        }
-        if st["restored"].as_bool() == Some(true) {
-            p.push(problem("restored", "warning", "started from a snapshot: trading waits until a heartbeat is in a block".into()));
-        }
-        if let Ok(f) = self.enc.call(&json!({"cmd": "ex_heartbeat_fund"})) {
-            let min: u64 = env("HEALTH_FUND_MIN", "20000").parse().unwrap_or(20_000);
-            let sats = f["sats"].as_u64().unwrap_or(0);
-            if sats < min {
-                p.push(problem("fund", "warning", format!("heartbeat fund low: {sats} sats (below {min}); top up {}", f["address"].as_str().unwrap_or("?"))));
+            if st["restored"].as_bool() == Some(true) {
+                p.push(problem("restored", "warning", "started from a snapshot: trading waits until a heartbeat is in a block".into()));
+            }
+            if let Ok(f) = self.enc.call(&json!({"cmd": "ex_heartbeat_fund"})) {
+                let min: u64 = env("HEALTH_FUND_MIN", "20000").parse().unwrap_or(20_000);
+                let sats = f["sats"].as_u64().unwrap_or(0);
+                if sats < min {
+                    p.push(problem("fund", "warning", format!("heartbeat fund low: {sats} sats (below {min}); top up {}", f["address"].as_str().unwrap_or("?"))));
+                }
             }
         }
         // the books, and each enclave UTXO on chain (mempool included: change of a waiting withdrawal counts)
@@ -1346,8 +1348,11 @@ impl App {
                 let mut users: HashMap<String, String> = self.social.lock().unwrap().users.iter().map(|(u, (a, _))| (u.clone(), a.clone())).collect();
                 {
                     let so = self.social.lock().unwrap();
-                    for u in so.profiles.keys().chain(so.activity.keys()) {
+                    for u in so.profiles.keys().chain(so.activity.keys()).chain(so.waiting.keys()).chain(so.launches.keys()) {
                         if PublicKey::from_str(u).is_ok() { users.entry(u.clone()).or_insert_with(String::new); }
+                    }
+                    for x in so.incoming.iter().chain(so.deliveries.iter()) {
+                        if let Some(u) = x["user"].as_str().filter(|u| PublicKey::from_str(u).is_ok()) { users.entry(u.to_string()).or_insert_with(String::new); }
                     }
                     for t in &so.trades {
                         if let Some(u) = t["user"].as_str().filter(|u| PublicKey::from_str(u).is_ok()) { users.entry(u.to_string()).or_insert_with(String::new); }
@@ -2239,9 +2244,10 @@ fn start() -> Result<App> {
         bail!("the enclave runs on {theirs} (its addresses look like {}..), this gateway was started with APP_NETWORK={}", &fund[..fund.len().min(8)], cfg.network);
     }
     // first start (or a first start that stopped for want of an anchor): the anchor, then the
-    // account that gets the platform half of fees
+    // account that gets the platform half of fees. A retired enclave has no anchor on purpose.
     let st = enc.call(&json!({"cmd": "ex_status"}))?;
-    if st["anchor"].is_null() {
+    let retired = st["retired"].as_bool() == Some(true);
+    if st["anchor"].is_null() && !retired {
         let pk = enc.call(&json!({"cmd": "info"}))?["pool_pubkey"].as_str().context("no enclave key")?.to_string();
         let main = rgb_lib::bitcoin::CompressedPublicKey::from_str(&pk)?;
         let script = ScriptBuf::new_p2wpkh(&main.wpubkey_hash());
@@ -2306,7 +2312,7 @@ fn start() -> Result<App> {
             }
         }
     }
-    if st["upgrade_key"].is_null() {
+    if st["upgrade_key"].is_null() && !retired {
         // set once and for good: the account that gets the platform's fees and the only key that
         // can announce an upgrade. The well-known dev key is for the local dev mode alone.
         let platform = match std::env::var("PLATFORM_PUBKEY") {
@@ -2566,6 +2572,8 @@ fn main() -> Result<()> {
         // stops trading if it is 12 blocks late, so asking once a minute is enough
         if last_beat.elapsed() >= Duration::from_secs(60) {
             last_beat = Instant::now();
+            let retired = bg.enc.call(&json!({"cmd": "ex_status"})).ok().is_some_and(|s| s["retired"].as_bool() == Some(true));
+            if !retired {
             // credit what was paid to the heartbeat fund (anyone may pay in; it only pays heartbeats)
             // (scantxoutset reads the whole UTXO set: on mainnet that takes a while, so every 10 min)
             let scan = last_fund_scan.elapsed() >= Duration::from_secs(600);
@@ -2605,6 +2613,7 @@ fn main() -> Result<()> {
                 },
                 Err(e) if e.to_string().contains("not due") || e.to_string().contains("already pay") => {}
                 Err(e) => eprintln!("heartbeat: {e}"),
+            }
             }
         }
         // monitoring, once a minute (UTXOs against the chain every 5 minutes)

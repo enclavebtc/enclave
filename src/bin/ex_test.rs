@@ -176,6 +176,7 @@ fn main() -> Result<()> {
     let pk = e.raw(&json!({"cmd": "new_key"}))?["pool_pubkey"].as_str().unwrap().to_string();
     EX_POOL.set(pk.clone()).unwrap();
     println!("   enclave key {pk}");
+    e.raw(&json!({"cmd": "ex_kms_init"}))?;
     let a = fund_anchor(&pk)?;
     expect_refused("any change before the anchor is set (no anchor-less state)", e.raw(&json!({"cmd": "ex_credit_btc", "user": pk, "outpoint": a.to_string()})))?;
     expect_refused("host sets a missing output as the anchor", e.raw(&json!({"cmd": "ex_set_anchor", "outpoint": format!("{}:9", a.txid)})))?;
@@ -922,6 +923,17 @@ fn main() -> Result<()> {
     if after["sats_held"].as_u64() != Some(0) || after["sats_owed"].as_u64() != Some(0) || !after["tokens"].as_array().unwrap().is_empty() || st["retired"].as_bool() != Some(true) {
         bail!("the full sweep left something behind: {after} {st}");
     }
+    let snap = e.raw(&json!({"cmd": "ex_snapshot"}))?;
+    if snap["snapshot"]["seq"].as_u64().is_none() {
+        bail!("a retired enclave cannot give its snapshot for a restart: {snap}");
+    }
+    let e2 = Enc::start_with(&chain_addr, "enclave-retired", &[])?;
+    let restored = e2.raw(&json!({"cmd": "ex_kms_restore", "snapshot": snap["snapshot"]}))?;
+    let st2 = e2.raw(&json!({"cmd": "ex_status"}))?;
+    if restored["pool_pubkey"].as_str().is_none() || st2["retired"].as_bool() != Some(true) || !st2["anchor"].is_null() {
+        bail!("retired snapshot did not restore: {restored} {st2}");
+    }
+    println!("   snapshot retired bisa dipulihkan: seq {} retired {}", st2["seq"], st2["retired"]);
     must_refuse("another command after the full sweep", dev.send(&e, json!({"cmd": "ex_sweep_all", "script": ds, "fee_rate": 2})), "handed over to new code")?;
 
     println!("== 9. a host that hides new blocks: the enclave stops crediting and trading");
